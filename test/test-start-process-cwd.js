@@ -107,6 +107,33 @@ export default async function runTests() {
       console.log('✓ valid cwd starts process in the requested directory (bash)');
     }
 
+    // 2c. A relative shell path keeps meaning the file under the server folder,
+    // not a file looked up under cwd.
+    if (bashPath) {
+      const serverDir = process.cwd();
+      const shellDir = path.dirname(bashPath);
+      process.chdir(path.dirname(shellDir));
+      try {
+        const relativeShell = `.${path.sep}${path.basename(shellDir)}${path.sep}${path.basename(bashPath)}`;
+        const resRelative = await startProcess({
+          command: nodeCmd,
+          timeout_ms: 15000,
+          shell: relativeShell,
+          cwd: workDir,
+        });
+        const relativeOut = resRelative.content?.[0]?.text ?? '';
+        const relativeMatch = relativeOut.match(/CWD_OUT=(.+)/);
+        assert.ok(relativeMatch, `Expected a relative shell path to work with cwd, got: ${relativeOut}`);
+        assert.strictEqual(
+          normalizeForCompare(await fs.realpath(relativeMatch[1].trim())),
+          normalizeForCompare(realWorkDir)
+        );
+      } finally {
+        process.chdir(serverDir);
+      }
+      console.log('✓ relative shell path is resolved before cwd applies');
+    }
+
     // 3. Omitted cwd preserves backward-compatible default behavior
     const resOmitted = await startProcess({
       command: 'echo cwd-omitted-ok',

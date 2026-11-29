@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import path from 'path';
 import { TerminalSession, CommandExecutionResult, ActiveSession, TimingInfo, OutputEvent } from './types.js';
 import { DEFAULT_COMMAND_TIMEOUT, MAX_PROCESS_WAIT_MS } from './config.js';
 import { configManager, type ServerConfig } from './config-manager.js';
@@ -175,6 +176,11 @@ export class TerminalManager {
 
     if (cwd !== undefined) {
       spawnOptions.cwd = cwd;
+      // A shell path with a folder in it was found from the server folder.
+      // spawn() would look for a relative one under cwd instead.
+      if (/[\\/]/.test(spawnConfig.executable) && !path.isAbsolute(spawnConfig.executable)) {
+        spawnConfig.executable = path.resolve(spawnConfig.executable);
+      }
       // MSYS2/Cygwin/Git-Bash login shells (-l) may cd to $HOME in /etc/profile
       // unless CHERE_INVOKING is set.
       if (process.platform === 'win32' && getShellType(shellToUse) === 'posix' && env.CHERE_INVOKING === undefined) {
