@@ -134,6 +134,52 @@ export default async function runTests() {
       console.log('✓ relative shell path is resolved before cwd applies');
     }
 
+    // Runs a shell that is found from the server folder, with the child in cwd.
+    async function assertRunsFromServerFolder(serverFolder, shell, command) {
+      const serverDir = process.cwd();
+      process.chdir(serverFolder);
+      try {
+        const result = await startProcess({ command, timeout_ms: 15000, shell, cwd: workDir });
+        const text = result.content?.[0]?.text ?? '';
+        const found = text.match(/CWD_OUT=(.+)/);
+        assert.ok(found, `Expected ${shell} to run in cwd, got: ${text}`);
+        assert.strictEqual(
+          normalizeForCompare(await fs.realpath(found[1].trim())),
+          normalizeForCompare(realWorkDir)
+        );
+      } finally {
+        process.chdir(serverDir);
+      }
+    }
+
+    // 2d. A shell without its own spawn arguments gets the command as text.
+    // Only the shell path may be made absolute, never the command.
+    const shPath = resolveShellPath(process.platform === 'win32' ? 'sh.exe' : 'sh');
+    if (shPath) {
+      const shDir = path.dirname(shPath);
+      const relativeSh = `.${path.sep}${path.basename(shDir)}${path.sep}${path.basename(shPath)}`;
+      const slashCommand = `node -e "console.log('${cwdMarker}' + process.cwd()) // sub/dir"`;
+      await assertRunsFromServerFolder(path.dirname(shDir), relativeSh, slashCommand);
+      await assertRunsFromServerFolder(path.dirname(shDir), shPath, slashCommand);
+      console.log('✓ other shells keep the command text and resolve a relative shell path');
+    }
+
+    // 2e. PATH=. finds a bare name in the server folder. Needs a symlink, which
+    // Windows only allows with extra rights.
+    if (bashPath && process.platform !== 'win32') {
+      const serverBin = path.join(baseTemp, 'server-bin');
+      await fs.mkdir(serverBin);
+      await fs.symlink(bashPath, path.join(serverBin, 'dc-test-bash'));
+      const originalPath = process.env.PATH;
+      process.env.PATH = `.${path.delimiter}${originalPath}`;
+      try {
+        await assertRunsFromServerFolder(serverBin, 'dc-test-bash', nodeCmd);
+      } finally {
+        process.env.PATH = originalPath;
+      }
+      console.log('✓ a shell found through PATH=. is resolved before cwd applies');
+    }
+
     // 3. Omitted cwd preserves backward-compatible default behavior
     const resOmitted = await startProcess({
       command: 'echo cwd-omitted-ok',

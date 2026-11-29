@@ -5,7 +5,7 @@ import { DEFAULT_COMMAND_TIMEOUT, MAX_PROCESS_WAIT_MS } from './config.js';
 import { configManager, type ServerConfig } from './config-manager.js';
 import {capture} from "./utils/capture.js";
 import { analyzeProcessState, STATE_DETECTION_TAIL_CHARS, type ProcessState } from './utils/process-detection.js';
-import { getCommandShell, getShellEnvironment, getShellSpawnArgs, getShellType, type ShellSpawnConfig } from './utils/shell.js';
+import { getCommandShell, getShellEnvironment, getShellSpawnArgs, getShellType, resolveShellPath, type ShellSpawnConfig } from './utils/shell.js';
 import { terminateProcessTree } from './utils/process-tree.js';
 
 /** A child process's output pipes. */
@@ -165,8 +165,18 @@ export class TerminalManager {
       console.log(`Enhanced SSH command: ${enhancedCommand}`);
     }
 
+    // A relative shell path, or a name found through a relative PATH entry, means
+    // a file under the server folder. spawn() would look for it under cwd.
+    let shellProgram = shellToUse;
+    if (cwd !== undefined) {
+      const found = resolveShellPath(shellToUse);
+      if (found && !path.isAbsolute(found)) {
+        shellProgram = path.resolve(found);
+      }
+    }
+
     // Get the appropriate spawn configuration for the shell, with login flags where appropriate
-    const spawnConfig: ShellSpawnConfig = getShellSpawnArgs(shellToUse, enhancedCommand);
+    const spawnConfig: ShellSpawnConfig = getShellSpawnArgs(shellProgram, enhancedCommand);
     const env = getShellEnvironment();
     const spawnOptions: any = {
       // PATHEXT and ProgramData repaired on Windows; TERM for better terminal compatibility.
@@ -176,11 +186,6 @@ export class TerminalManager {
 
     if (cwd !== undefined) {
       spawnOptions.cwd = cwd;
-      // A shell path with a folder in it was found from the server folder.
-      // spawn() would look for a relative one under cwd instead.
-      if (/[\\/]/.test(spawnConfig.executable) && !path.isAbsolute(spawnConfig.executable)) {
-        spawnConfig.executable = path.resolve(spawnConfig.executable);
-      }
       // MSYS2/Cygwin/Git-Bash login shells (-l) may cd to $HOME in /etc/profile
       // unless CHERE_INVOKING is set.
       if (process.platform === 'win32' && getShellType(shellToUse) === 'posix' && env.CHERE_INVOKING === undefined) {
