@@ -24,6 +24,12 @@ commands, fetch the docs (there's also `/docs/llms.txt` for a compact index).
 >
 > - Prompt: "Installing Hermes Agent runs an install script fetched from
 >   `hermes-agent.nousresearch.com`. That executes remote code on your machine.
+>   The command depends on your system:
+>   - Linux / macOS / WSL2 / Android (Termux):
+>     `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`
+>   - Windows (native), in PowerShell:
+>     `iex (irm https://hermes-agent.nousresearch.com/install.ps1)`
+>
 >   Install it?"
 > - Options:
 >   1. "Yes, run the CLI installer"
