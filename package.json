@@ -156,6 +156,12 @@
     "ws": "^8.23.0"
   },
   "overrides": {
+    "@hono/node-server@2": "^2.1.11",
+    "body-parser@2": "^2.4.0",
+    "fast-uri@3": "^3.1.9",
+    "hono@4": "^4.13.23",
+    "ip-address@10": "^10.7.7",
+    "qs@6": "^6.17.1",
     "md-to-pdf": {
       "chokidar": "^4.0.3"
     },
