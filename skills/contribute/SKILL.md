@@ -63,7 +63,10 @@ Stdio transport is custom (`src/custom-stdio.ts`). Prefer existing helpers such 
 3. Wire the handler in `src/handlers/` and ensure `src/server.ts` lists the tool
    with description, `inputSchema` (`zodToJsonSchema`), and annotations
    (`readOnlyHint` / `destructiveHint` / `openWorldHint`).
-4. Run `npm run validate:tools` so published schemas stay in sync.
+4. Generate `mcpb-bundle/manifest.json` with `npm run build:mcpb`, then run
+   `npm run validate:tools` to confirm tool *names* match the live server.
+   That check compares names only — it does not validate `inputSchema`. Review
+   schema changes in `src/server.ts` / `src/tools/schemas.ts` separately.
 5. Add or extend a Node test under `test/` (see below).
 
 Security model (read [`SECURITY.md`](../../SECURITY.md)): allowed directories and
