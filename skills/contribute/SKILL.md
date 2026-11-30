@@ -5,8 +5,9 @@ description: >-
   local setup, architecture map, code/test conventions, and how to open a useful PR.
   Use when the user is hacking on this codebase, adding a tool or handler, fixing a
   bug, writing tests, or asks how to build, test, or contribute.
-version: 0.1.0
-audience: agent
+metadata:
+  version: 0.1.0
+  audience: agent
 ---
 
 # Contribute to Desktop Commander MCP
@@ -18,8 +19,8 @@ skills (`desktop-commander-overview`, `terminal`, and friends).
 Canonical repo: `https://github.com/wonderwhy-er/DesktopCommanderMCP` (MIT).
 There is no separate `CONTRIBUTING.md`; the README Contributing section welcomes
 bug reports, feature ideas, PRs, and Discussions. Follow
-[`.github/code-style.md`](../../.github/code-style.md) and
-[`.github/writing-style.md`](../../.github/writing-style.md) for code and PR text.
+[`.github/code-style.md`](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/.github/code-style.md) and
+[`.github/writing-style.md`](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/.github/writing-style.md) for code and PR text.
 
 ## 1. Environment
 
@@ -69,7 +70,7 @@ Stdio transport is custom (`src/custom-stdio.ts`). Prefer existing helpers such 
    schema changes in `src/server.ts` / `src/tools/schemas.ts` separately.
 5. Add or extend a Node test under `test/` (see below).
 
-Security model (read [`SECURITY.md`](../../SECURITY.md)): allowed directories and
+Security model (read [`SECURITY.md`](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md)): allowed directories and
 the command blocklist are **guardrails**, not a sandbox. Do not claim otherwise
 in docs or skill text. Terminal execution can reach beyond path restrictions by
 design.
@@ -94,16 +95,16 @@ Conventions from `test/README.md` and code-style:
 
 ## 5. Agent skills and plugin manifests
 
-Shared skills live in [`skills/`](../../skills/). Claude- and Cursor-specific
+Shared skills live in [`skills/`](https://github.com/wonderwhy-er/DesktopCommanderMCP/tree/main/skills). Claude- and Cursor-specific
 plugin copies under `plugins/` exist for those marketplaces; when you change a
 root skill that should ship everywhere, keep those copies consistent or note the
 drift in the PR.
 
 Agent-agnostic marketplace entry:
-[`.agents/plugins/marketplace.json`](../../.agents/plugins/marketplace.json).
-Codex listing: [`.codex-plugin/plugin.json`](../../.codex-plugin/plugin.json).
-Root Claude plugin manifest: [`.claude-plugin/plugin.json`](../../.claude-plugin/plugin.json).
-Bundled MCP config: [`.mcp.json`](../../.mcp.json).
+[`.agents/plugins/marketplace.json`](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/.agents/plugins/marketplace.json).
+Codex listing: [`.codex-plugin/plugin.json`](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/.codex-plugin/plugin.json).
+Root Claude plugin manifest: [`.claude-plugin/plugin.json`](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/.claude-plugin/plugin.json).
+Bundled MCP config: [`.mcp.json`](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/.mcp.json).
 
 Do **not** add `.cursor-plugin` files for new agent-agnostic marketplace work.
 
