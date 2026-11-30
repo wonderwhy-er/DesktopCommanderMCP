@@ -64,11 +64,14 @@ Stdio transport is custom (`src/custom-stdio.ts`). Prefer existing helpers such 
 3. Wire the handler in `src/handlers/` and ensure `src/server.ts` lists the tool
    with description, `inputSchema` (`zodToJsonSchema`), and annotations
    (`readOnlyHint` / `destructiveHint` / `openWorldHint`).
-4. Generate `mcpb-bundle/manifest.json` with `npm run build:mcpb`, then run
+4. Add the tool's `name` and `description` to the `tools` list in
+   `manifest.template.json`. `build:mcpb` copies that static list into the
+   bundle manifest, so a tool missing there will fail the next step.
+5. Generate `mcpb-bundle/manifest.json` with `npm run build:mcpb`, then run
    `npm run validate:tools` to confirm tool *names* match the live server.
    That check compares names only — it does not validate `inputSchema`. Review
    schema changes in `src/server.ts` / `src/tools/schemas.ts` separately.
-5. Add or extend a Node test under `test/` (see below).
+6. Add or extend a Node test under `test/` (see below).
 
 Security model (read [`SECURITY.md`](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md)): allowed directories and
 the command blocklist are **guardrails**, not a sandbox. Do not claim otherwise
