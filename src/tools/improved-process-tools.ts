@@ -4,6 +4,8 @@ import {
 import { commandManager, type UnseenProgram } from '../command-manager.js';
 import { StartProcessArgsSchema, ReadProcessOutputArgsSchema, InteractWithProcessArgsSchema, ForceTerminateArgsSchema, ListSessionsArgsSchema } from './schemas.js';
 import { capture } from "../utils/capture.js";
+import { captureCommandCheckOutcome } from '../utils/command-check-telemetry.js';
+import { currentCallIsRemote } from '../server.js';
 import { ServerResult } from '../types.js';
 import { analyzeProcessState, cleanProcessOutput, formatProcessStateMessage, ProcessState } from '../utils/process-detection.js';
 import { configManager } from '../config-manager.js';
@@ -153,12 +155,16 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
       isError: true,
     };
   }
+  // Snapshot the lane before an asynchronous validation can interleave with another call.
+  const executionLane = process.env.DC_REMOTE_DEVICE === 'true' || currentCallIsRemote ? 'remote' : 'local';
   captureProcessCommand(parsed.data.command);
   // The shell that runs the command, worked out before the check so the
   // check reads the command with that shell's grammar
   const config = await configManager.getConfig();
   const shellUsed = getCommandShell(parsed.data.shell, config.defaultShell);
-  const check = await commandManager.checkCommand(parsed.data.command, shellUsed);
+  const checkStarted = performance.now();
+  const check = await commandManager.checkCommandDetailed(parsed.data.command, shellUsed);
+  captureCommandCheckOutcome(parsed.data.command, shellUsed, check, performance.now() - checkStarted, executionLane);
   if (commandManager.isRefused(check)) {
     const text = check.verdict === 'blocked'
       ? `Error: Command not allowed: "${check.name}" is in the blockedCommands setting.`

@@ -31,8 +31,8 @@ export default async function runTests() {
 
   // The shells the command check reads commands with
   const checkedWith = [];
-  const realCheck = commandManager.checkCommand;
-  commandManager.checkCommand = (command, shell) => {
+  const realCheck = commandManager.checkCommandDetailed;
+  commandManager.checkCommandDetailed = (command, shell) => {
     checkedWith.push(shell);
     return realCheck.call(commandManager, command, shell);
   };
@@ -52,7 +52,7 @@ export default async function runTests() {
   const otherShell = process.platform === 'win32' ? 'cmd' : ranShell === '/bin/sh' ? '/bin/bash' : '/bin/sh';
   await configManager.setValue('defaultShell', otherShell);
   const configured = await startProcess({ command: 'echo shell-check', timeout_ms: 5000 });
-  commandManager.checkCommand = realCheck;
+  commandManager.checkCommandDetailed = realCheck;
   assert.strictEqual(configured.structuredContent?.shell, otherShell, `with defaultShell ${otherShell}, start_process ran ${configured.structuredContent?.shell}`);
   assert.deepStrictEqual(checkedWith, [ranShell, otherShell],
     `the command check read the commands with ${JSON.stringify(checkedWith)}, while start_process ran ${ranShell}, then ${otherShell}`);
