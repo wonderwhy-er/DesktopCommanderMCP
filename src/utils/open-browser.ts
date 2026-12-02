@@ -48,3 +48,14 @@ export async function openWelcomePage(clientName?: string): Promise<void> {
     + (clientName ? `?utm_source=${encodeURIComponent(clientName)}` : '');
   await openBrowser(url);
 }
+
+/**
+ * Open the Remote sign-in page for the welcome-page login test. After sign-in
+ * it sends the user on to the welcome page.
+ * One query param only: Windows `start` would split the URL on '&'.
+ */
+export async function openWelcomeLoginPage(clientName?: string): Promise<void> {
+  const base = process.env.DC_LOCAL_LOGIN_URL || 'https://auth.desktopcommander.app/';
+  const url = `${base}?local_login=${encodeURIComponent(clientName || 'unknown')}`;
+  await openBrowser(url);
+}
