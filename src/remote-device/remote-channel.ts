@@ -1583,12 +1583,17 @@ export class RemoteChannel {
             );
         }
 
+        // The write triggers Broadcast, and the channel identity can change before it returns.
+        const broadcastObservation = {
+            callId,
+            deviceId: this.deviceId,
+            userId: this.user?.id,
+            timestampUtc: new Date().toISOString(),
+        };
         const { error } = await this.client
             .from('mcp_remote_calls')
             .update(updateData)
             .eq('id', callId);
-
-
 
         if (error) {
             console.error('[DEBUG] Failed to update call result:', error.message);
@@ -1613,7 +1618,7 @@ export class RemoteChannel {
             const mqttEnabled = rolloutManager.get('MQTT_TRANSPORT_ENABLED');
             console.debug('[DEBUG] Call result updated successfully:', callId);
             if (hasResultDoorbell && !mqttEnabled) {
-                observeTransport({ callId, deviceId: this.deviceId, userId: this.user?.id, timestampUtc: new Date().toISOString() , stage: 'publish_from_device', transport: 'broadcast' });
+                observeTransport({ ...broadcastObservation, stage: 'publish_from_device', transport: 'broadcast' });
             } else if (hasResultDoorbell && mqttEnabled) {
                 // The write already triggers Broadcast in shadow mode; MQTT must never delay it.
                 void this.publishMqttResult(callId, originInstance).catch(() => {});
