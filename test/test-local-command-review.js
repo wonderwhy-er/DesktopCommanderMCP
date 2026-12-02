@@ -107,7 +107,9 @@ export default async function runTests() {
         const resource = await client.readResource({ uri: REVIEW_RESOURCE_URI });
         const html = resource.contents[0].text;
         assert(html.includes('Approve & Run once') && html.includes('Matched blocklist rules'));
-        assert(html.includes('decision: "approve"') && html.includes('decision: "cancel"'));
+        assert(html.includes('approve_reviewed_call') && html.includes('ui/initialize'));
+        assert.equal(panel.structuredContent.review.arguments.command, args.command);
+        assert.deepEqual(panel.structuredContent.review.blocked_rules, ['printf']);
         // Parse the inline JS without executing it.
         const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1];
         assert(script);

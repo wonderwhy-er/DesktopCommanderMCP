@@ -4,7 +4,6 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { CALL_REVIEW_HTML } from './local-command-review-widget.js';
 import { REVIEW_RESOURCE_URI, localReviewEnabled } from '../tools/local-command-review.js';
 import {
     buildUiContentSecurityPolicy,
@@ -132,8 +131,9 @@ export function listUiResources() {
 
 export async function readUiResource(uri: string) {
     if (uri === REVIEW_RESOURCE_URI && localReviewEnabled()) {
-        return { contents: [{ uri, mimeType: UI_RESOURCE_MIME_TYPE, text: CALL_REVIEW_HTML,
-            _meta: { ui: { csp: UI_RESOURCE_CSP } } }] };
+        const text = await readInlinedResourceHtml(path.resolve(__dirname, 'local-command-review'), 'review-runtime.js');
+        return { contents: [{ uri, mimeType: UI_RESOURCE_MIME_TYPE, text,
+            _meta: getUiResourceMeta() }] };
     }
     const resource = READABLE_UI_RESOURCES[uri];
     if (!resource) {

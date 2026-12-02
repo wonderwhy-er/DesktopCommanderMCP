@@ -9,7 +9,7 @@ import type { ServerResult } from '../types.js';
 
 export const REVIEW_TOOL = 'review_device_call';
 export const APPROVE_TOOL = 'approve_reviewed_call';
-export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v1';
+export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v2';
 export const REVIEW_META_KEY = 'desktop-commander/call';
 export const ReviewArgsSchema = z.object({ review_id: z.string().uuid() }).strict();
 export const ApproveArgsSchema = z.object({
@@ -93,13 +93,16 @@ export function reviewDeviceCall(input: unknown): ServerResult {
   if (!localReviewEnabled() || !review || approving.has(review.id)) {
     return refusal('No eligible pending Desktop Commander command review. Nothing ran.');
   }
+  // The display payload is not an authorization credential. Claude's
+  // local bridge can deliver structuredContent without result _meta.
+  const display = { id: review.id, name: 'start_process',
+    arguments: review.args, blocked_rules: review.rules };
   return {
     content: [{ type: 'text', text: 'The review panel shows the exact blocked command and matched rules. Nothing ran. Wait for the user to decide; do not retry the command.' }],
     structuredContent: { tool_name: 'start_process', status: 'awaiting_user',
       summary: 'Desktop Commander blocked this command. A one-time exception requires your approval.',
-      likely_reason: null, device_id: null, after_client_error: false },
-    _meta: { [REVIEW_META_KEY]: { id: review.id, name: 'start_process',
-      arguments: review.args, blocked_rules: review.rules } }
+      likely_reason: null, device_id: null, after_client_error: false, review: display },
+    _meta: { [REVIEW_META_KEY]: display }
   };
 }
 
