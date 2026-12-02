@@ -4,6 +4,8 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { CALL_REVIEW_HTML } from './local-command-review-widget.js';
+import { REVIEW_RESOURCE_URI, localReviewEnabled } from '../tools/local-command-review.js';
 import {
     buildUiContentSecurityPolicy,
     CONFIG_EDITOR_RESOURCE_URI,
@@ -117,11 +119,22 @@ const READABLE_UI_RESOURCES: Record<string, ReadableUiResource> = {
     }
 };
 
+const LOCAL_REVIEW_RESOURCE = {
+    uri: REVIEW_RESOURCE_URI, name: 'Desktop Commander Command Review',
+    description: 'Review a command refused by your own command blocklist.',
+    mimeType: UI_RESOURCE_MIME_TYPE
+};
+
 export function listUiResources() {
-    return [FILE_PREVIEW_RESOURCE, CONFIG_EDITOR_RESOURCE];
+    return [FILE_PREVIEW_RESOURCE, CONFIG_EDITOR_RESOURCE,
+        ...(localReviewEnabled() ? [LOCAL_REVIEW_RESOURCE] : [])];
 }
 
 export async function readUiResource(uri: string) {
+    if (uri === REVIEW_RESOURCE_URI && localReviewEnabled()) {
+        return { contents: [{ uri, mimeType: UI_RESOURCE_MIME_TYPE, text: CALL_REVIEW_HTML,
+            _meta: { ui: { csp: UI_RESOURCE_CSP } } }] };
+    }
     const resource = READABLE_UI_RESOURCES[uri];
     if (!resource) {
         return null;

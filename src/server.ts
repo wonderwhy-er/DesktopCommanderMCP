@@ -83,6 +83,9 @@ import {
 } from './ui/contracts.js';
 import { listUiResources, readUiResource } from './ui/resources.js';
 import { shouldShowMcpUiPreviews } from './utils/mcp-ui-ab-test.js';
+import { REVIEW_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, ReviewArgsSchema, ApproveArgsSchema,
+    localReviewEnabled, reviewDeviceCall, approveReviewedCall } from './tools/local-command-review.js';
+import { startReviewedProcess } from './tools/improved-process-tools.js';
 
 // Store startup messages to send after initialization
 const deferredMessages: Array<{ level: string, message: string }> = [];
@@ -310,6 +313,19 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
         // Build complete tools array
         const allTools = [
+            ...(localReviewEnabled() ? [{
+                name: REVIEW_TOOL,
+                description: 'Show a pending local Desktop Commander blocklist review using the review_id returned by start_process. Nothing executes. Wait for the user to choose.',
+                inputSchema: zodToJsonSchema(ReviewArgsSchema),
+                _meta: buildUiToolMeta(REVIEW_RESOURCE_URI, true),
+                annotations: { title: 'Review blocked command', readOnlyHint: true },
+            }, {
+                name: APPROVE_TOOL,
+                description: 'Only the review widget uses this operation. It requests a separate native user confirmation of the pending local review.',
+                inputSchema: zodToJsonSchema(ApproveArgsSchema),
+                _meta: { ui: { visibility: ['app'] }, 'openai/visibility': 'private', 'openai/widgetAccessible': true },
+                annotations: { title: 'Approve reviewed command', readOnlyHint: false, destructiveHint: true },
+            }] : []),
             // Configuration tools
             {
                 name: "get_config",
@@ -1178,6 +1194,14 @@ function stillLoading(filePath: unknown, action: FileAction, options?: { isPdf?:
 
 server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest): Promise<ServerResult> => {
     const args = request.params.arguments;
+    if (request.params.name === REVIEW_TOOL || request.params.name === APPROVE_TOOL) {
+        if (!localReviewEnabled() || request.params._meta?.remote) {
+            return { isError: true, content: [{ type: 'text', text: 'Local command review is unavailable. Nothing ran.' }] };
+        }
+        return request.params.name === REVIEW_TOOL
+            ? reviewDeviceCall(args)
+            : approveReviewedCall(args, startReviewedProcess);
+    }
     // Calls fired programmatically by the widget UIs (file preview, config
     // editor) carry origin:'ui'. They are real tool executions but not agent
     // actions, so they must produce zero telemetry: running them inside the
@@ -1330,7 +1354,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
             // Terminal tools
             case "start_process":
-                result = await handlers.handleStartProcess(args);
+                result = await handlers.handleStartProcess(args, !isRemoteCall);
                 break;
 
             case "read_process_output":

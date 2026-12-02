@@ -406,7 +406,12 @@ class CommandManager {
     checkCommand(
         command: string, shell: string, options: CommandReadOptions = {}
     ): Promise<CommandCheck> {
-        return this.checkText(command, shell, new Map(), options);
+        return this.checkText(command, shell, new Map(), options, new Set());
+    }
+
+    /** Internal policy review: continue inspecting all other commands and nested shells. */
+    checkReviewedCommand(command: string, shell: string, reviewedRules: ReadonlySet<string>): Promise<CommandCheck> {
+        return this.checkText(command, shell, new Map(), {}, reviewedRules);
     }
 
     /**
@@ -416,21 +421,21 @@ class CommandManager {
      * this the work doubled with each pair.
      */
     private checkText(command: string, shell: string, checked: Map<string, Promise<CommandCheck>>,
-                      options: CommandReadOptions): Promise<CommandCheck> {
+                      options: CommandReadOptions, reviewedRules: ReadonlySet<string>): Promise<CommandCheck> {
         const optionsForShell: Required<CommandReadOptions> = {
             cmdDelayedExpansion: getShellType(shell) === 'cmd' ? options.cmdDelayedExpansion ?? 'unknown' : 'unknown',
         };
         const key = `${shell}\0${optionsForShell.cmdDelayedExpansion}\0${command}`;
         let check = checked.get(key);
         if (check === undefined) {
-            check = this.checkOnce(command, shell, checked, optionsForShell);
+            check = this.checkOnce(command, shell, checked, optionsForShell, reviewedRules);
             checked.set(key, check);
         }
         return check;
     }
 
     private async checkOnce(command: string, shell: string, checked: Map<string, Promise<CommandCheck>>,
-                            options: Required<CommandReadOptions>): Promise<CommandCheck> {
+                            options: Required<CommandReadOptions>, reviewedRules: ReadonlySet<string>): Promise<CommandCheck> {
         try {
             const config = await configManager.getConfig();
             const blockedCommands = config.blockedCommands || [];
@@ -454,7 +459,8 @@ class CommandManager {
                 // A name known only at run time ($tool) names no program the list could match
                 if (found.nameAtRunTime) continue;
                 const program = programName(found.name, shellType);
-                const entry = entries.find((candidate) => programName(candidate, shellType) === program);
+                const entry = entries.find((candidate) =>
+                    !reviewedRules.has(candidate) && programName(candidate, shellType) === program);
                 if (entry !== undefined) return { verdict: 'blocked', name: entry };
             }
             const unseen: UnseenProgram[] = [];
@@ -482,7 +488,7 @@ class CommandManager {
                         : [runs, shell].find((candidate) => getShellType(candidate) === 'powershell' && isShellAvailable(candidate));
                     const inner: CommandCheck = reader === undefined
                         ? { verdict: 'failed', reason: `${runs} isn't installed here, so the command given to it can't be read` }
-                        : await this.checkText(text, reader, checked, { cmdDelayedExpansion: innerMode });
+                        : await this.checkText(text, reader, checked, { cmdDelayedExpansion: innerMode }, reviewedRules);
                     if (inner.verdict === 'blocked') return inner;
                     if (inner.verdict === 'failed') unreadable ??= inner;
                     if (inner.verdict === 'unseen') unseen.push(...inner.unseen);
