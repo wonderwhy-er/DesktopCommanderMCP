@@ -179,9 +179,9 @@ async function startProcessInternal(args: unknown, maxWaitMs: number, reviewedRu
       ? `Error: Command not allowed: "${check.name}" is in the blockedCommands setting.`
       : `Error: Command not allowed: the check for blocked commands failed (${check.reason}), so nothing was run.`;
     if (offerLocalReview && !reviewedRules && check.verdict === 'blocked') {
-      const id = await prepareLocalReview(parsed.data, shellUsed, check.name);
-      if (id) text += '\nA one-time local review is available. Call review_device_call with review_id ' + id
-        + '. Nothing ran. Only the user can approve the pending command.';
+      const reviewArgs = await prepareLocalReview(parsed.data, shellUsed);
+      if (reviewArgs) text += '\nA one-time local review is available. Call review_device_call with the exact original start_process arguments (without origin), including resolved shell '
+        + JSON.stringify(shellUsed) + ', in its arguments field. Nothing ran. Only the user can approve execution.';
     }
     return {
       content: [{ type: "text", text }],

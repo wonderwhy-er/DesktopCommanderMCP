@@ -22,7 +22,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var host = { capabilities: {}, context: {}, ready: false, failed: false };
   var app = new App({ name: "Desktop Commander Command Review", version: "1.1.0" }, {}, { autoResize: true });
   var bridge = createToolBridge();
-  var inputId = "";
+  var reviewInput = null;
   var refreshStarted = false;
   var state = { call: null, info: null, status: "ready", choice: "", outcome: "", delivery: "", result: "", error: "", fullChars: 0, expanded: false };
   var view = {};
@@ -380,10 +380,6 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
 
   function titleRow(content) {
     var row = el("div", "title");
-    var icon = el("img", "icon");
-    icon.src = ICON;
-    icon.alt = "";
-    row.appendChild(icon);
     row.appendChild(content);
     return row;
   }
@@ -584,7 +580,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     track("decision", { choice: "run" });
     state.choice = "run";
     setStatus("running");
-    request("tools/call", { name: APPROVE_TOOL, arguments: { review_id: state.call.id, decision: "approve" } }, CALL_TIMEOUT_MS).then(function (result) {
+    request("tools/call", { name: APPROVE_TOOL, arguments: { arguments: state.call.arguments, blocked_rules: state.call.blocked_rules } }, CALL_TIMEOUT_MS).then(function (result) {
       var text = textOf(result);
       var output = clip(text, RESULT_MAX);
       var status = result && result.isError ? "error" : "ran";
@@ -615,16 +611,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     }
     track("decision", { choice: "cancel" });
     state.choice = "cancel";
-    setStatus("running");
-    request("tools/call", { name: APPROVE_TOOL, arguments: { review_id: state.call.id, decision: "cancel" } }, 10000).then(function (result) {
-      if (result && result.isError) {
-        finish("error", textOf(result), "the cancellation returned an error", "The review could not be cancelled. Do not retry without a new user request.");
-      } else {
-        finish("cancelled", "", "cancelled by the user; nothing ran", "I cancelled the command. Do not run it unless I ask again.");
-      }
-    }, function () {
-      finish("app_error", "", "the cancellation was not confirmed", "The review cancellation was not confirmed. Do not retry.");
-    });
+    finish("cancelled", "", "cancelled by the user; nothing ran", "I cancelled the command. Do not run it unless I ask again.");
   }
 
   function onToolResult(params) {
@@ -644,7 +631,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     var call = (params.structuredContent && params.structuredContent.review)
       || (params._meta && params._meta[CALL_META_KEY]);
     if (!call || typeof call.id !== "string" || call.name !== "start_process" || !call.arguments || typeof call.arguments !== "object" || !Array.isArray(call.blocked_rules)) {
-      showMessage("The app did not pass the pending command details. Nothing ran.");
+      showMessage("The app did not pass the command review details. Nothing ran.");
       return;
     }
     state.call = call;
@@ -666,23 +653,21 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     showMessage(OUTCOME_TEXT.stopped);
   }
 
-  // Claude's local MCP bridge may omit result _meta. The review ID is
-  // public and the display payload is non-authorizing. A read-only fetch
-  // also covers hosts that provide input but not the original result.
+  // A read-only recheck also covers hosts that supply input but not the result.
   function refreshReview() {
-    if (!host.ready || state.call || refreshStarted || !inputId) return;
+    if (!host.ready || state.call || refreshStarted || !reviewInput) return;
     refreshStarted = true;
-    bridge.callTool("review_device_call", { review_id: inputId })
+    bridge.callTool("review_device_call", reviewInput)
       .then(function (result) {
         if (!state.call) onToolResult(result);
       }, function () {
-        if (!state.call) showMessage("The pending review could not be loaded. Nothing ran.");
+        if (!state.call) showMessage("The review could not be loaded. Nothing ran.");
       });
   }
   app.ontoolinput = function (params) {
-    var id = params && params.arguments && params.arguments.review_id;
-    if (typeof id === "string") {
-      inputId = id;
+    var input = params && params.arguments;
+    if (input && input.arguments && typeof input.arguments.command === "string") {
+      reviewInput = input;
       // Give the original result a chance to arrive before reading it again.
       window.setTimeout(refreshReview, 750);
     }

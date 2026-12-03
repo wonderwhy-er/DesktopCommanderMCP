@@ -315,13 +315,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         const allTools = [
             ...(localReviewEnabled() ? [{
                 name: REVIEW_TOOL,
-                description: 'Show a pending local Desktop Commander blocklist review using the review_id returned by start_process. Nothing executes. Wait for the user to choose.',
+                description: 'Show a local Desktop Commander blocklist review after start_process reports an eligible policy block. Supply the original command, timeout and resolved shell inside arguments. Nothing executes. Wait for the user to choose.',
                 inputSchema: zodToJsonSchema(ReviewArgsSchema),
                 _meta: buildUiToolMeta(REVIEW_RESOURCE_URI, true),
                 annotations: { title: 'Review blocked command', readOnlyHint: true },
             }, {
                 name: APPROVE_TOOL,
-                description: 'Only the review widget uses this operation. It requests a separate native user confirmation of the pending local review.',
+                description: 'Only the review widget uses this operation. It rechecks the displayed command against current policy and requests fresh native user confirmation.',
                 inputSchema: zodToJsonSchema(ApproveArgsSchema),
                 _meta: { ui: { visibility: ['app'] }, 'openai/visibility': 'private', 'openai/widgetAccessible': true },
                 annotations: { title: 'Approve reviewed command', readOnlyHint: false, destructiveHint: true },

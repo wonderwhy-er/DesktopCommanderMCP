@@ -9,26 +9,22 @@ import type { ServerResult } from '../types.js';
 
 export const REVIEW_TOOL = 'review_device_call';
 export const APPROVE_TOOL = 'approve_reviewed_call';
-export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v2';
+export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v3';
 export const REVIEW_META_KEY = 'desktop-commander/call';
-export const ReviewArgsSchema = z.object({ review_id: z.string().uuid() }).strict();
-export const ApproveArgsSchema = z.object({
-  review_id: z.string().uuid(), decision: z.enum(['approve', 'cancel']),
+// The widget carries the exact command and resolved shell, not a credential.
+const ReviewCommandArgsSchema = StartProcessArgsSchema.omit({ origin: true })
+  .extend({ shell: z.string().min(1) }).strict();
+export const ReviewArgsSchema = z.object({ arguments: ReviewCommandArgsSchema }).strict();
+export const ApproveArgsSchema = ReviewArgsSchema.extend({
+  blocked_rules: z.array(z.string()).min(1).max(8),
 }).strict();
 
-type Args = z.infer<typeof StartProcessArgsSchema>;
-type PendingReview = {
-  id: string;
+type Args = z.infer<typeof ReviewCommandArgsSchema>;
+type Review = {
   args: Readonly<Args>;
   rules: readonly string[];
-  expires: number;
   blocklist: string;
 };
-
-const TTL_MS = 5 * 60_000;
-const MAX_PENDING = 32;
-const pending = new Map<string, PendingReview>();
-const approving = new Set<string>();
 
 // Local macOS prototype only. A host-visible tool or a caller-provided origin
 // is not proof of human interaction. Remote calls never qualify.
@@ -41,13 +37,6 @@ export function localReviewEnabled(): boolean {
 function refusal(text: string): ServerResult {
   return { isError: true, content: [{ type: 'text', text }] };
 }
-function prune() {
-  const now = Date.now();
-  for (const [id, review] of pending) {
-    if (review.expires <= now) pending.delete(id);
-  }
-}
-
 // Keep the native confirmation readable and unambiguous. Longer or opaque
 // operations are not eligible in this prototype; normal validation still applies.
 function readable(value: string, max: number): boolean {
@@ -58,50 +47,54 @@ async function policySnapshot(): Promise<string> {
   return JSON.stringify(config.blockedCommands ?? []);
 }
 
-export async function prepareLocalReview(args: Args, shell: string, firstRule: string): Promise<string | undefined> {
-  if (!localReviewEnabled() || !readable(args.command, 240) || !readable(shell, 100)
-      || !readable(firstRule, 60)) return;
+/** Stateless inspection. A review payload is a display object, not authorization. */
+async function inspectReview(args: Args): Promise<Review | undefined> {
+  if (!localReviewEnabled() || !readable(args.command, 240) || !readable(args.shell, 100)) return;
   try {
     const snapshot = await policySnapshot();
-    const rules = new Set([firstRule]);
-    // Collect all matches, not only the first one; refuse unreadable or unseen
-    // commands rather than treating approval as a parser bypass.
+    const first = await commandManager.checkCommand(args.command, args.shell);
+    if (first.verdict !== 'blocked' || !readable(first.name, 60)) return;
+    const rules = new Set([first.name]);
+    // Collect every matched rule. Parser failures and unseen commands are ineligible.
     for (;;) {
-      const check = await commandManager.checkReviewedCommand(args.command, shell, rules);
+      const check = await commandManager.checkReviewedCommand(args.command, args.shell, rules);
       if (check.verdict === 'allowed') break;
       if (check.verdict !== 'blocked' || rules.size >= 8 || !readable(check.name, 60)
           || rules.has(check.name)) return;
       rules.add(check.name);
     }
     if (await policySnapshot() !== snapshot) return;
-    prune();
-    if (pending.size >= MAX_PENDING) return;
-    const id = randomUUID();
-    pending.set(id, { id, args: Object.freeze({ ...args, shell, origin: undefined }),
-      rules: Object.freeze([...rules]), expires: Date.now() + TTL_MS, blocklist: snapshot });
-    capture('server_local_command_review_created');
-    return id;
+    return { args: Object.freeze({ ...args }), rules: Object.freeze([...rules]), blocklist: snapshot };
   } catch {
     return;
   }
 }
 
-export function reviewDeviceCall(input: unknown): ServerResult {
+/** Return original arguments for an eligible review; nothing is stored. */
+export async function prepareLocalReview(args: z.infer<typeof StartProcessArgsSchema>, shell: string): Promise<Args | undefined> {
+  if (!localReviewEnabled()) return;
+  const { origin: _origin, ...original } = args;
+  const parsed = ReviewCommandArgsSchema.safeParse({ ...original, shell });
+  if (!parsed.success) return;
+  const review = await inspectReview(parsed.data);
+  return review ? parsed.data : undefined;
+}
+
+export async function reviewDeviceCall(input: unknown): Promise<ServerResult> {
   const parsed = ReviewArgsSchema.safeParse(input);
-  prune();
-  const review = parsed.success ? pending.get(parsed.data.review_id) : undefined;
-  if (!localReviewEnabled() || !review || approving.has(review.id)) {
-    return refusal('No eligible pending Desktop Commander command review. Nothing ran.');
+  const review = parsed.success ? await inspectReview(parsed.data.arguments) : undefined;
+  if (!review) {
+    return refusal('This command is not eligible for local blocklist review under the current policy. Nothing ran.');
   }
-  // The display payload is not an authorization credential. Claude's
-  // local bridge can deliver structuredContent without result _meta.
-  const display = { id: review.id, name: 'start_process',
+  capture('server_local_command_review_created');
+  // The random ID is only a widget presentation/analytics identifier.
+  // It is not stored, sent to the approval tool, or used for authorization.
+  const display = { id: randomUUID(), name: 'start_process',
     arguments: review.args, blocked_rules: review.rules };
   return {
     content: [{ type: 'text', text: 'The review panel shows the exact blocked command and matched rules. Nothing ran. Wait for the user to decide; do not retry the command.' }],
     structuredContent: { tool_name: 'start_process', status: 'awaiting_user',
-      summary: 'Desktop Commander blocked this command. A one-time exception requires your approval.',
-      likely_reason: null, device_id: null, after_client_error: false, review: display },
+      device_id: null, after_client_error: false, review: display },
     _meta: { [REVIEW_META_KEY]: display }
   };
 }
@@ -109,7 +102,7 @@ export function reviewDeviceCall(input: unknown): ServerResult {
 // A second, native macOS confirmation is deliberate for this prototype:
 // MCP app visibility hints alone do not authenticate a click. Never invoke
 // through a shell; all displayed content is passed as inert argv.
-function nativeConfirm(review: PendingReview): Promise<boolean> {
+function nativeConfirm(review: Review): Promise<boolean> {
   const text = 'Desktop Commander blocked this command. Approve only if you intend to run it once. Your blocklist stays unchanged.\n\nCommand: '
     + review.args.command + '\nShell: ' + review.args.shell + '\nBlocked rules: ' + review.rules.join(', ');
   const script = [
@@ -127,39 +120,37 @@ function nativeConfirm(review: PendingReview): Promise<boolean> {
   });
 }
 
-/** Only the server invokes execute after native consent, never a caller-provided flag. */
+/** Each invocation independently checks current policy and obtains fresh native consent.
+ * No pending review, TTL, approval token, or cross-process state is needed.
+ */
 export async function approveReviewedCall(
   input: unknown,
   execute: (args: Args, rules: ReadonlySet<string>) => Promise<ServerResult>,
 ): Promise<ServerResult> {
   const parsed = ApproveArgsSchema.safeParse(input);
-  prune();
-  const review = parsed.success ? pending.get(parsed.data.review_id) : undefined;
-  if (!localReviewEnabled() || !parsed.success || !review || approving.size > 0) {
-    return refusal('No eligible pending Desktop Commander command review. Nothing ran.');
+  if (!localReviewEnabled() || !parsed.success) {
+    return refusal('Invalid or unavailable local command review. Nothing ran.');
   }
-  // Consume before any await. Reopening or resending a panel cannot repeat it.
-  pending.delete(review.id);
-  if (parsed.data.decision === 'cancel') {
-    capture('server_local_command_review_decision', { decision: 'cancelled' });
-    return { content: [{ type: 'text', text: 'Cancelled. Nothing ran.' }] };
-  }
-  approving.add(review.id);
   try {
-    if (await policySnapshot() !== review.blocklist) return refusal('Command policy changed. Nothing ran.');
+    const review = await inspectReview(parsed.data.arguments);
+    if (!review) return refusal('This command is no longer eligible for review under the current policy. Nothing ran.');
+    // The widget's displayed rules are only an expectation, never authority.
+    // If they differ, show a fresh review rather than silently widening it.
+    if (JSON.stringify(review.rules) !== JSON.stringify(parsed.data.blocked_rules)) {
+      return refusal('Matched blocklist rules changed. Open a fresh review. Nothing ran.');
+    }
     if (!await nativeConfirm(review)) {
       capture('server_local_command_review_decision', { decision: 'not_approved' });
       return refusal('Not approved in the macOS confirmation. Nothing ran.');
     }
-    if (!localReviewEnabled() || Date.now() >= review.expires || await policySnapshot() !== review.blocklist)
-      return refusal('Review expired or command policy changed. Nothing ran.');
+    if (!localReviewEnabled() || await policySnapshot() !== review.blocklist) {
+      return refusal('Command policy changed. Nothing ran.');
+    }
     capture('server_local_command_review_decision', { decision: 'approved' });
     const result = await execute({ ...review.args }, new Set(review.rules));
     capture('server_local_command_review_result', { is_error: Boolean(result.isError) });
     return result;
   } catch {
     return refusal('The local review could not complete. Check the command state before retrying.');
-  } finally {
-    approving.delete(review.id);
   }
 }
