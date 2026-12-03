@@ -121,7 +121,7 @@ jobs:
   # writes to origin. The .mcpb and the bumped version files cross to the
   # publishing jobs as an artifact — separate runners share no filesystem.
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
       rehearsal: ${{ steps.mode.outputs.rehearsal }}
