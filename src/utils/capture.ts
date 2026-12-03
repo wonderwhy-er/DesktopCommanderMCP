@@ -289,11 +289,6 @@ export const captureBase = async (captureURL: string, event: string, properties?
         if (sawOnboardingPage !== undefined) {
             clientContext = { ...clientContext, saw_onboarding_page: sawOnboardingPage };
         }
-        // Welcome login test group, so activation compares without a join
-        const welcomeLoginGroup = await configManager.getValue('abTest_WelcomeLogin');
-        if (welcomeLoginGroup !== undefined) {
-            clientContext = { ...clientContext, ab_welcome_login: welcomeLoginGroup };
-        }
 
         const sanitizedProperties = sanitizeEventProperties(properties);
 

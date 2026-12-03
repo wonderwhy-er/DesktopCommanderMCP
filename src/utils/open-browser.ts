@@ -27,9 +27,11 @@ export async function openBrowser(url: string): Promise<void> {
         break;
       case 'win32':
         // Windows 'start' is a shell builtin, use spawn with shell but pass URL as separate arg
-        spawn(resolveProgramPath('cmd'), ['/c', 'start', '', url], { shell: false, windowsHide: true }).on('close', (code) => {
-          code === 0 ? resolve() : reject(new Error(`Exit code ${code}`));
-        });
+        spawn(resolveProgramPath('cmd'), ['/c', 'start', '', url], { shell: false, windowsHide: true })
+          .on('error', callback)
+          .on('close', (code) => {
+            code === 0 ? resolve() : reject(new Error(`Exit code ${code}`));
+          });
         break;
       default:
         execFile('xdg-open', [url], callback);
@@ -52,10 +54,11 @@ export async function openWelcomePage(clientName?: string): Promise<void> {
 /**
  * Open the Remote sign-in page for the welcome-page login test. After sign-in
  * it sends the user on to the welcome page.
- * One query param only: Windows `start` would split the URL on '&'.
+ * One query param only: Windows `start` would split the URL on '&', so a
+ * DC_LOCAL_LOGIN_URL override must have no query of its own.
  */
 export async function openWelcomeLoginPage(clientName?: string): Promise<void> {
-  const base = process.env.DC_LOCAL_LOGIN_URL || 'https://auth.desktopcommander.app/';
-  const url = `${base}?local_login=${encodeURIComponent(clientName || 'unknown')}`;
-  await openBrowser(url);
+  const url = new URL(process.env.DC_LOCAL_LOGIN_URL || 'https://auth.desktopcommander.app/');
+  url.searchParams.set('local_login', clientName || 'unknown');
+  await openBrowser(url.toString());
 }

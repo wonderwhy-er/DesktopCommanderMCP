@@ -103,7 +103,13 @@ export async function handleWelcomePageOnboarding(clientName?: string): Promise<
   // Login test: the test group gets the sign-in page first, which then sends
   // them on to the welcome page. Nobody is blocked; closing it is fine.
   // Only installs that reach this point are assigned, so existing users never are.
-  const loginVariant = await getABTestVariant('WelcomeLogin');
+  // A failed group write falls back to the welcome page: initialize must not fail.
+  let loginVariant: string | null = null;
+  try {
+    loginVariant = await getABTestVariant('WelcomeLogin');
+  } catch (e) {
+    logToStderr('warning', `Welcome login group not assigned: ${e instanceof Error ? e.message : e}`);
+  }
   const loginFirst = loginVariant === 'welcomeLoginFirst';
   if (loginVariant) {
     capture('server_welcome_login_ab_decision', { variant: loginVariant });
@@ -118,11 +124,11 @@ export async function handleWelcomePageOnboarding(clientName?: string): Promise<
     await configManager.setValue('sawOnboardingPage', true);
     await configManager.setValue('pendingWelcomeOnboarding', false);
     capture('server_welcome_page_opened', { success: true, login_first: loginFirst });
-    logToStderr('info', 'Welcome page opened');
+    logToStderr('info', loginFirst ? 'Sign-in page opened' : 'Welcome page opened');
   } catch (e) {
     // Still clear the pending flag even on failure - don't retry forever
     await configManager.setValue('pendingWelcomeOnboarding', false);
     capture('server_welcome_page_opened', { success: false, login_first: loginFirst, error: e instanceof Error ? e.message : String(e) });
-    logToStderr('warning', `Failed to open welcome page: ${e instanceof Error ? e.message : e}`);
+    logToStderr('warning', `Failed to open ${loginFirst ? 'sign-in' : 'welcome'} page: ${e instanceof Error ? e.message : e}`);
   }
 }
