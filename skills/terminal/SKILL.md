@@ -1,7 +1,5 @@
 ---
 name: terminal
-version: 0.1.0
-audience: agent
 description: >-
   Use Desktop Commander for terminal and command-line work, especially anything
   that needs a shell whose state persists across turns: Python/Node REPLs,
@@ -16,6 +14,9 @@ description: >-
   on intents like "what's using port 3000", "kill that process", "ssh into my
   server", or "why won't my dev server start". Works on Windows, macOS, and
   Linux. Never run destructive commands without explicit confirmation.
+metadata:
+  version: 0.1.0
+  audience: agent
 ---
 
 # Terminal Command Assistant
