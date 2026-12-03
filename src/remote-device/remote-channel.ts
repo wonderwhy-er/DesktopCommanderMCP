@@ -866,6 +866,9 @@ export class RemoteChannel {
         if (this.shuttingDown || this.sessionLost || this.handlingSignedOut) {
             return;
         }
+        if (!this.deviceId || payload?.device_id !== this.deviceId) {
+            return;
+        }
         observeTransport({
             stage: 'received_from_backend',
             callId: payload?.call_id,
