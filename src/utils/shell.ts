@@ -212,7 +212,7 @@ let wslInterop = false; // true once the entry was found
  * since WSL can register it again after it was gone. A Docker container on
  * WSL's kernel has no such entry and can't run Windows programs.
  */
-function isWsl(): boolean {
+export function isWsl(): boolean {
   if (process.env.WSL_DISTRO_NAME) return true;
   wslInterop ||= WSL_INTEROP_ENTRIES.some((entry) => fs.existsSync(entry));
   return wslInterop;
