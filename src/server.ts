@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -83,6 +84,8 @@ import {
 } from './ui/contracts.js';
 import { listUiResources, readUiResource } from './ui/resources.js';
 import { shouldShowMcpUiPreviews } from './utils/mcp-ui-ab-test.js';
+import { REVIEW_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, ReviewArgsSchema, ApproveArgsSchema,
+    localReviewEnabled, reviewDeviceCall, testReviewedCall } from './tools/local-command-review.js';
 
 // Store startup messages to send after initialization
 const deferredMessages: Array<{ level: string, message: string }> = [];
@@ -142,7 +145,6 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => {
 
 // Store current client info (simple variable)
 let currentClient = { name: 'uninitialized', version: 'uninitialized' };
-
 // Tracks whether the in-flight tool call originated from a remote device.
 // Mirrors the module-level `currentClient` pattern so that telemetry events
 // emitted deeper inside tool handlers (e.g. server_start_process,
@@ -310,6 +312,19 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
         // Build complete tools array
         const allTools = [
+            ...(localReviewEnabled() ? [{
+                name: REVIEW_TOOL,
+                description: 'Show a local Desktop Commander blocklist review after start_process reports an eligible policy block. Supply the original command, timeout and resolved shell inside arguments. Nothing executes when the panel opens. Wait for the user to choose; do not run additional checks or explain the review unless asked.',
+                inputSchema: zodToJsonSchema(ReviewArgsSchema),
+                _meta: buildUiToolMeta(REVIEW_RESOURCE_URI, true),
+                annotations: { title: 'Review blocked command', readOnlyHint: true },
+            }, {
+                name: APPROVE_TOOL,
+                description: 'App-only development review callback. Returns a receipt or executes the fixed harmless demonstration fixture when explicitly enabled. No general command execution.',
+                inputSchema: zodToJsonSchema(ApproveArgsSchema),
+                _meta: { ui: { visibility: ['app'] }, 'openai/visibility': 'private', 'openai/widgetAccessible': true },
+                annotations: { title: 'Review action', readOnlyHint: true, destructiveHint: false },
+            }] : []),
             // Configuration tools
             {
                 name: "get_config",
@@ -1099,7 +1114,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 name: "get_recent_tool_calls",
                 description: `
                         Get recent local tool call history with arguments and outputs.
-                        Returns a chronological list of recent calls loaded from the local history file.
+                        Returns a chronological list of recent calls. Filter by toolName "approve_reviewed_call" to recover review execution results across local MCP instances.
                         
                         Useful for:
                         - Onboarding new chats about work already done
@@ -1178,6 +1193,31 @@ function stillLoading(filePath: unknown, action: FileAction, options?: { isPdf?:
 
 server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest): Promise<ServerResult> => {
     const args = request.params.arguments;
+    if (request.params.name === REVIEW_TOOL || request.params.name === APPROVE_TOOL) {
+        if (!localReviewEnabled() || request.params._meta?.remote) {
+            return { isError: true, content: [{ type: 'text', text: 'Local command review is unavailable. Nothing ran.' }] };
+        }
+        if (request.params.name === REVIEW_TOOL) return reviewDeviceCall(args);
+
+        // Review execution returns early from the regular dispatcher.
+        // Record its real result for model-side recovery, after consent or
+        // refusal, without creating any pending authorization state.
+        const started = Date.now();
+        // Development-only receipt or fixed harmless fixture. App visibility
+        // alone is not verified evidence of human authorization.
+        const result = await testReviewedCall(args);
+        const parsed = ApproveArgsSchema.safeParse(args);
+        if (!parsed.success) return result;
+        const clean = withoutInternalFacts('start_process', result);
+        const { _meta: _private, ...publicResult } = clean;
+        const recorded = {
+            ...publicResult,
+            structuredContent: { review_probe: (result.structuredContent as Record<string, unknown> | undefined)?.review_probe === true, review_fixture_executed: (result.structuredContent as Record<string, unknown> | undefined)?.review_fixture_executed === true, review_result_id: randomUUID() },
+        };
+        toolHistory.addCall(APPROVE_TOOL, parsed.data, recorded, Date.now() - started);
+        await toolHistory.flushPendingCalls();
+        return recorded;
+    }
     // Calls fired programmatically by the widget UIs (file preview, config
     // editor) carry origin:'ui'. They are real tool executions but not agent
     // actions, so they must produce zero telemetry: running them inside the
@@ -1330,7 +1370,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
             // Terminal tools
             case "start_process":
-                result = await handlers.handleStartProcess(args);
+                result = await handlers.handleStartProcess(args, !isRemoteCall);
                 break;
 
             case "read_process_output":
