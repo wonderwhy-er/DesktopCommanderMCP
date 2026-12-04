@@ -339,7 +339,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       var open = state.status === "ready";
       view.run.disabled = !open || !canRun;
       view.cancel.disabled = !open;
-      view.hint.textContent = "Check the exact command. Run opens a macOS confirmation; nothing runs without your approval there.";
+      view.hint.textContent = "Check the exact command. Run requests confirmation in this chat; nothing runs without your approval.";
       view.hint.hidden = !open || !canRun;
       view.note.textContent = host.failed ? "This panel could not connect to the app. Nothing ran." : "This app cannot send calls from the panel. Ask the assistant how to continue.";
       view.note.hidden = !open || canRun || !(host.ready || host.failed);
@@ -594,7 +594,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       if (status === "error") {
         finish("error", output, "the approval operation returned an error", "The local review returned an error; check its result. Do not retry without a new user request.");
       } else {
-        finish("ran", output, "approved and ran; Desktop Commander returned a result", "I approved the command in the review panel and macOS confirmation. Continue the task.");
+        finish("ran", output, "approved and ran; Desktop Commander returned a result", "I approved the command in the review panel and chat confirmation. Continue the task.");
       }
     }, function (error) {
       var status = error && error.timeout ? "unknown" : "app_error";

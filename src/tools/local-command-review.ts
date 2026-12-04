@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { commandManager } from '../command-manager.js';
@@ -9,7 +8,7 @@ import type { ServerResult } from '../types.js';
 
 export const REVIEW_TOOL = 'review_device_call';
 export const APPROVE_TOOL = 'approve_reviewed_call';
-export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v3';
+export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v4';
 export const REVIEW_META_KEY = 'desktop-commander/call';
 // The widget carries the exact command and resolved shell, not a credential.
 const ReviewCommandArgsSchema = StartProcessArgsSchema.omit({ origin: true })
@@ -37,7 +36,7 @@ export function localReviewEnabled(): boolean {
 function refusal(text: string): ServerResult {
   return { isError: true, content: [{ type: 'text', text }] };
 }
-// Keep the native confirmation readable and unambiguous. Longer or opaque
+// Keep the confirmation readable and unambiguous. Longer or opaque
 // operations are not eligible in this prototype; normal validation still applies.
 function readable(value: string, max: number): boolean {
   return value.length > 0 && value.length <= max && !/[^\x20-\x7e]/.test(value);
@@ -99,33 +98,22 @@ export async function reviewDeviceCall(input: unknown): Promise<ServerResult> {
   };
 }
 
-// A second, native macOS confirmation is deliberate for this prototype:
-// MCP app visibility hints alone do not authenticate a click. Never invoke
-// through a shell; all displayed content is passed as inert argv.
-function nativeConfirm(review: Review): Promise<boolean> {
-  const text = 'Desktop Commander blocked this command. Approve only if you intend to run it once. Your blocklist stays unchanged.\n\nCommand: '
+// The host mediates consent via an independent protocol request. The
+// tool's arguments and app visibility are not evidence of human consent.
+export type ReviewConfirmation = (message: string) => Promise<boolean>;
+
+function confirmationMessage(review: Review): string {
+  return 'Desktop Commander blocked this command. Approve only if you intend to run it once. Your blocklist stays unchanged.\n\nCommand: '
     + review.args.command + '\nShell: ' + review.args.shell + '\nBlocked rules: ' + review.rules.join(', ');
-  const script = [
-    'on run argv',
-    'set choice to display dialog (item 1 of argv) with title "Desktop Commander - command approval" buttons {"Cancel", "Approve once"} default button "Cancel" cancel button "Cancel" giving up after 25',
-    'if gave up of choice then return "cancelled"',
-    'return button returned of choice',
-    'end run'
-  ].join('\n');
-  return new Promise(resolve => {
-    execFile('/usr/bin/osascript', ['-e', script, '--', text],
-      { timeout: 30_000, maxBuffer: 4096 }, (err, stdout) => {
-        resolve(!err && stdout.trim() === 'Approve once');
-      });
-  });
 }
 
-/** Each invocation independently checks current policy and obtains fresh native consent.
+/** Each invocation independently checks current policy and requests fresh host consent.
  * No pending review, TTL, approval token, or cross-process state is needed.
  */
 export async function approveReviewedCall(
   input: unknown,
   execute: (args: Args, rules: ReadonlySet<string>) => Promise<ServerResult>,
+  confirm?: ReviewConfirmation,
 ): Promise<ServerResult> {
   const parsed = ApproveArgsSchema.safeParse(input);
   if (!localReviewEnabled() || !parsed.success) {
@@ -139,9 +127,10 @@ export async function approveReviewedCall(
     if (JSON.stringify(review.rules) !== JSON.stringify(parsed.data.blocked_rules)) {
       return refusal('Matched blocklist rules changed. Open a fresh review. Nothing ran.');
     }
-    if (!await nativeConfirm(review)) {
+    if (!confirm) return refusal('This client does not support in-chat confirmation. Nothing ran.');
+    if (!await confirm(confirmationMessage(review))) {
       capture('server_local_command_review_decision', { decision: 'not_approved' });
-      return refusal('Not approved in the macOS confirmation. Nothing ran.');
+      return refusal('Not approved in the chat confirmation. Nothing ran.');
     }
     if (!localReviewEnabled() || await policySnapshot() !== review.blocklist) {
       return refusal('Command policy changed. Nothing ran.');

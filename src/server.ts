@@ -9,6 +9,7 @@ import {
     ListResourceTemplatesRequestSchema,
     ListPromptsRequestSchema,
     InitializeRequestSchema,
+    ElicitResultSchema,
     LATEST_PROTOCOL_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS,
     type CallToolRequest,
@@ -146,6 +147,9 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => {
 
 // Store current client info (simple variable)
 let currentClient = { name: 'uninitialized', version: 'uninitialized' };
+// The existing custom initialize handler replaces the SDK's default,
+// so explicitly retain the client capability from the actual handshake.
+let supportsReviewElicitation = false;
 
 // Tracks whether the in-flight tool call originated from a remote device.
 // Mirrors the module-level `currentClient` pattern so that telemetry events
@@ -219,6 +223,14 @@ server.setRequestHandler(InitializeRequestSchema, async (request: InitializeRequ
     try {
         // Extract and store current client information
         const clientInfo = request.params?.clientInfo;
+        const elicitation = request.params.capabilities?.elicitation;
+        // A bare elicitation object is legacy form support. URL-only is not.
+        supportsReviewElicitation = elicitation !== undefined &&
+            (elicitation.form !== undefined || elicitation.url === undefined);
+        if (localReviewEnabled()) {
+            logToStderr('info', 'Local review: in-chat confirmation capability ' +
+                (supportsReviewElicitation ? 'supported' : 'unavailable'));
+        }
         if (clientInfo) {
             await updateCurrentClient(clientInfo);
 
@@ -322,7 +334,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 annotations: { title: 'Review blocked command', readOnlyHint: true },
             }, {
                 name: APPROVE_TOOL,
-                description: 'Only the review widget uses this operation. It rechecks the displayed command against current policy and requests fresh native user confirmation.',
+                description: 'Only the review widget uses this operation. It rechecks the displayed command against current policy and requests fresh in-chat user confirmation from the host.',
                 inputSchema: zodToJsonSchema(ApproveArgsSchema),
                 _meta: { ui: { visibility: ['app'] }, 'openai/visibility': 'private', 'openai/widgetAccessible': true },
                 annotations: { title: 'Approve reviewed command', readOnlyHint: false, destructiveHint: true },
@@ -1193,7 +1205,7 @@ function stillLoading(filePath: unknown, action: FileAction, options?: { isPdf?:
     return error === undefined ? undefined : { content: [{ type: 'text', text: `Error: ${error}` }], isError: true };
 }
 
-server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest): Promise<ServerResult> => {
+server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest, extra): Promise<ServerResult> => {
     const args = request.params.arguments;
     if (request.params.name === REVIEW_TOOL || request.params.name === APPROVE_TOOL) {
         if (!localReviewEnabled() || request.params._meta?.remote) {
@@ -1205,7 +1217,29 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
         // Record its real result for model-side recovery, after consent or
         // refusal, without creating any pending authorization state.
         const started = Date.now();
-        const result = await approveReviewedCall(args, startReviewedProcess);
+        // An independent, related host request collects the user's answer.
+        // Never accept an approval value from the tool's input. Unsupported,
+        // cancelled, malformed or timed-out replies cannot authorize execution.
+        const confirm = supportsReviewElicitation ? async (message: string) => {
+            try {
+                const reply = await extra.sendRequest({
+                    method: 'elicitation/create',
+                    params: {
+                        mode: 'form',
+                        message,
+                        requestedSchema: {
+                            type: 'object',
+                            properties: { approve: { type: 'boolean', title: 'Approve this exact command once' } },
+                            required: ['approve'],
+                        },
+                    },
+                }, ElicitResultSchema, { timeout: 90_000, signal: extra.signal });
+                return !extra.signal.aborted && reply.action === 'accept' && reply.content?.approve === true;
+            } catch {
+                return false;
+            }
+        } : undefined;
+        const result = await approveReviewedCall(args, startReviewedProcess, confirm);
         const parsed = ApproveArgsSchema.safeParse(args);
         if (!parsed.success) return result;
         const clean = withoutInternalFacts('start_process', result);

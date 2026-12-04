@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import cp from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
 import { configManager } from '../dist/config-manager.js';
 import { startProcess, startReviewedProcess } from '../dist/tools/improved-process-tools.js';
 import { REVIEW_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, REVIEW_META_KEY, reviewDeviceCall, approveReviewedCall } from '../dist/tools/local-command-review.js';
 import { connectToServer, answerText, closeClient } from './helpers/mcp-client.js';
 import { serverTransport } from './helpers/mcp-server.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { runIfMain, skip } from './helpers/run-if-main.js';
 import { isTestHome, withEnv } from './helpers/test-env.js';
 
@@ -17,9 +16,8 @@ const approvalInput = { ...reviewInput, blocked_rules: ['printf'] };
 
 export default async function runTests() {
   if (!isTestHome()) return skip('Run through the isolated test runner.');
-  if (process.platform !== 'darwin') return skip('Native local command review prototype requires macOS.');
-  const realExecFile = cp.execFile;
-  let nativeDecision = 'Cancel';
+  if (process.platform !== 'darwin') return skip('Local command review prototype is currently scoped to macOS.');
+  let hostDecision = false;
   let prompts = 0;
   let lastPrompt = '';
   let executions = 0;
@@ -41,15 +39,13 @@ export default async function runTests() {
     } finally { await closeClient(off); }
     console.log('✓ disabled by default');
     process.env.DC_LOCAL_COMMAND_REVIEW = '1';
-    // Mock only native confirmation for unit tests. Do not invoke real UI
-    // or treat any actual human's consent as obtained.
-    cp.execFile = (file, argv, options, callback) => {
-      if (file !== '/usr/bin/osascript') return realExecFile(file, argv, options, callback);
+    // Internal unit tests simulate the trusted host confirmation callback.
+    // The callback is not exposed as MCP tool input.
+    const confirm = async message => {
       prompts++;
-      lastPrompt = argv.at(-1);
-      queueMicrotask(() => callback(null, nativeDecision + '\n', ''));
+      lastPrompt = message;
+      return hostDecision;
     };
-    syncBuiltinESMExports();
     try {
       const first = await startProcess(args);
       assert(first.isError && offersReview(first));
@@ -59,28 +55,30 @@ export default async function runTests() {
       assert.deepEqual(panel._meta[REVIEW_META_KEY].blocked_rules, ['printf']);
       assert.equal(panel._meta[REVIEW_META_KEY].arguments.command, args.command);
       assert.equal(executions, 0);
-      assert((await approveReviewedCall({ ...approvalInput, origin: 'ui' }, execute)).isError);
-      assert((await approveReviewedCall({ ...approvalInput, blocked_rules: ['echo'] }, execute)).isError);
-      assert((await approveReviewedCall({ arguments: { ...args, command: 'true' }, blocked_rules: ['printf'] }, execute)).isError);
+      assert((await approveReviewedCall({ ...approvalInput, origin: 'ui' }, execute, confirm)).isError);
+      assert((await approveReviewedCall({ ...approvalInput, blocked_rules: ['echo'] }, execute, confirm)).isError);
+      assert((await approveReviewedCall({ arguments: { ...args, command: 'true' }, blocked_rules: ['printf'] }, execute, confirm)).isError);
       assert.equal(prompts, 0);
       assert((await approveReviewedCall(approvalInput, execute)).isError);
+      assert.equal(prompts, 0);
+      assert((await approveReviewedCall(approvalInput, execute, confirm)).isError);
       assert.equal(prompts, 1);
       assert(lastPrompt.includes(args.command) && lastPrompt.includes('printf') && lastPrompt.includes(args.shell));
       assert.equal(executions, 0);
       // A repeated request does not carry approval from the previous call.
-      assert((await approveReviewedCall(approvalInput, execute)).isError);
+      assert((await approveReviewedCall(approvalInput, execute, confirm)).isError);
       assert.equal(prompts, 2);
       assert.equal(executions, 0);
-      console.log('✓ every execution requires fresh native consent; forged arguments and incorrect rules refused');
+      console.log('✓ every execution requires fresh chat consent; forged arguments and incorrect rules refused');
 
-      nativeDecision = 'Approve once';
-      const result = await approveReviewedCall(approvalInput, execute);
+      hostDecision = true;
+      const result = await approveReviewedCall(approvalInput, execute, confirm);
       assert(!result.isError, answerText(result));
       assert(answerText(result).includes('review-ok'));
       assert.equal(executions, 1);
       assert((await startProcess(args)).isError);
-      nativeDecision = 'Cancel';
-      assert((await approveReviewedCall(approvalInput, execute)).isError);
+      hostDecision = false;
+      assert((await approveReviewedCall(approvalInput, execute, confirm)).isError);
       assert.equal(executions, 1);
       assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
       console.log('✓ simulated approval runs harmless command once; a repeated request needs fresh consent; policy unchanged');
@@ -94,7 +92,7 @@ export default async function runTests() {
       const previous = await reviewDeviceCall(reviewInput);
       const oldRules = previous.structuredContent.review.blocked_rules;
       await configManager.setValue('blockedCommands', ['echo']);
-      assert((await approveReviewedCall({ ...reviewInput, blocked_rules: oldRules }, execute)).isError);
+      assert((await approveReviewedCall({ ...reviewInput, blocked_rules: oldRules }, execute, confirm)).isError);
       assert.equal(executions, 1);
       console.log('✓ commands no longer matching policy are refused');
       await configManager.setValue('blockedCommands', ['printf', 'echo']);
@@ -139,41 +137,53 @@ export default async function runTests() {
         const remoteMarked = await client.callTool({ name: 'start_process', arguments: args, _meta: { remote: true } });
         assert(remoteMarked.isError && !offersReview(remoteMarked));
       } finally { await closeClient(client); }
-      // Fresh MCP process after the original has exited. Mock only cancellation
-      // of the native dialog in that isolated child; no command is executed.
-      const preload = `import cp from 'node:child_process';
-        import { syncBuiltinESMExports } from 'node:module';
-        import os from 'node:os';
-        import path from 'node:path';
-        if (!path.basename(os.homedir()).startsWith('dc-test-home-')) throw new Error('test home required');
-        const original = cp.execFile;
-        cp.execFile = (file, argv, options, callback) => {
-          if (file !== '/usr/bin/osascript') return original(file, argv, options, callback);
-          queueMicrotask(() => callback(null, 'Cancel\\n', ''));
-        };
-        syncBuiltinESMExports();`;
+      // A real MCP round trip: a separate client acts as the host and
+      // simulates user responses, while the tool takes no approval flag.
       const observer = await connectToServer('review-test-model-history', { ...process.env });
-      const fresh = new Client({ name: 'review-test-after-restart', version: '1.0.0' }, { capabilities: {} });
+      const fresh = new Client({ name: 'review-test-after-restart', version: '1.0.0' },
+        { capabilities: { elicitation: { form: {} } } });
+      let response = { action: 'decline' };
+      let requests = 0;
+      fresh.setRequestHandler(ElicitRequestSchema, async request => {
+        requests++;
+        assert(request.params.message.includes(args.command));
+        assert(request.params.message.includes(args.shell));
+        assert(request.params.message.includes('printf'));
+        assert.equal(request.params.requestedSchema.properties.approve.type, 'boolean');
+        return response;
+      });
       try {
-        await fresh.connect(serverTransport({ env: { ...process.env },
-          nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] }), { timeout: 30_000 });
+        await fresh.connect(serverTransport({ env: { ...process.env } }), { timeout: 30_000 });
+        const unsupported = await observer.callTool({ name: APPROVE_TOOL, arguments: approvalInput });
+        assert(unsupported.isError && answerText(unsupported).includes('does not support in-chat confirmation'));
+        assert.equal(requests, 0);
         const denied = await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput });
-        assert(denied.isError && answerText(denied).includes('Not approved in the macOS confirmation'), answerText(denied));
-        const resultId = denied.structuredContent.review_result_id;
+        assert(denied.isError && answerText(denied).includes('Not approved in the chat confirmation'), answerText(denied));
+        assert.equal(requests, 1);
+        response = { action: 'accept', content: { approve: false } };
+        assert((await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput })).isError);
+        response = { action: 'cancel' };
+        assert((await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput })).isError);
+        response = { action: 'accept', content: { approve: true } };
+        // This is a harmless printf fixture in an isolated test HOME;
+        // the test host simulates consent, never a real user's decision.
+        const result = await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput });
+        assert(!result.isError && answerText(result).includes('review-ok'), answerText(result));
+        assert.equal(requests, 4);
+        const resultId = result.structuredContent.review_result_id;
         assert(resultId);
-        // The observer was already connected before the widget returned.
-        // Its process-local history must not hide the freshly recorded result.
         const history = await observer.callTool({ name: 'get_recent_tool_calls', arguments: {
           toolName: APPROVE_TOOL, maxResults: 50
         }});
         assert(answerText(history).includes(resultId), answerText(history));
-        assert(answerText(history).includes('Not approved in the macOS confirmation'));
-        console.log('✓ model-side history recovers the exact widget-side result without repeating any execution');
+        assert(answerText(history).includes('review-ok'));
+        assert((await observer.callTool({ name: 'start_process', arguments: args })).isError);
+        console.log('✓ host elicitation round-trip: unsupported, declined, false and cancelled requests refuse; approved harmless fixture returns output');
+        console.log('✓ model-side history recovers exact widget-side result without repeating execution');
       } finally {
         await closeClient(fresh);
         await closeClient(observer);
       }
-      console.log('✓ after server restart, the old displayed operation reaches fresh native consent; cancellation is safe');
       console.log('✓ separate MCP processes can read and revalidate the same review; forged and remote-marked calls refused');
       const remote = await connectToServer('review-test-remote', { ...process.env, DC_REMOTE_DEVICE: 'true' });
       try {
@@ -183,8 +193,7 @@ export default async function runTests() {
       } finally { await closeClient(remote); }
       console.log('✓ remote device remains unchanged');
     } finally {
-      cp.execFile = realExecFile;
-      syncBuiltinESMExports();
+      // Test runner owns isolated configuration and cleanup.
     }
   });
   return true;
