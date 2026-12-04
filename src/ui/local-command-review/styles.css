@@ -118,5 +118,3 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .choices { margin: 12px 0 0; }
 button.secondary-action { border: 0; background: transparent; padding: 3px 0; color: var(--muted); text-decoration: underline; font-size: 13px; }
-.diagnostics { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-.diagnostics button { margin-top: 8px; }

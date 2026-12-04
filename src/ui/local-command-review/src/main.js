@@ -13,7 +13,6 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var LONG_TEXT = 1500;
   var LONG_LINES = 25;
   var UI_EVENT_TOOL = "track_ui_event";
-  var APPROVE_TOOL = "approve_reviewed_call";
   // Control, bidi, invisible and tag characters can disguise a command, so they are shown as codes.
   var HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
 
@@ -43,13 +42,12 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   };
 
   var DELIVERY_TEXT = {
-    sent: "Result handoff requested. The assistant can also recover the recorded result.",
+    sent: "Follow-up requested. Send the prepared message if your chat client requires it.",
     next: "Result context was submitted for your next message.",
     none: "The assistant has not seen the result. It is shown below."
   };
 
   var CHOICE_TEXT = {
-    run: "You pressed Test.",
     cancel: "You pressed Cancel."
   };
 
@@ -337,16 +335,12 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     if (!view.status) {
       return;
     }
-    if (view.run) {
-      var canRun = Boolean(host.capabilities.serverTools);
+    if (view.cancel) {
       var open = state.status === "ready";
-      view.run.disabled = !open || !canRun;
       view.cancel.disabled = !open;
-      view.hint.textContent = "One-time execution is not available in this test build. The callback test only checks the connection; it does not run the command.";
-      view.hint.hidden = !open;
       view.edit.disabled = !open || !host.capabilities.message || view.editPending === true;
-      view.note.textContent = host.failed ? "This panel could not connect to the app. Nothing ran." : "This app cannot send calls from the panel. Ask the assistant how to continue.";
-      view.note.hidden = !open || canRun || !(host.ready || host.failed);
+      view.note.textContent = host.failed ? "This panel could not connect to the app. Nothing ran." : "This app cannot open settings from the panel. Ask the assistant to show the configuration editor.";
+      view.note.hidden = !open || host.capabilities.message || !(host.ready || host.failed);
     }
     // What happened, from the panel itself rather than the model.
     view.lead.textContent = leadText();
@@ -468,7 +462,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       var actions = el("div", "actions");
       var unavailable = el("button", "primary", "Allow once & Run");
       unavailable.disabled = true;
-      unavailable.title = "One-time execution is unavailable in this test build.";
+      unavailable.title = "One-time execution requires a verified authorization mechanism.";
       view.cancel = el("button", "", "Cancel");
       view.cancel.addEventListener("click", cancel);
       actions.appendChild(unavailable);
@@ -481,13 +475,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       view.settingsNote.hidden = true;
       view.settingsNote.setAttribute("role", "status");
       root.appendChild(view.settingsNote);
-      var diagnostics = el("div", "diagnostics");
-      view.hint = el("p", "hint");
-      diagnostics.appendChild(view.hint);
-      view.run = el("button", "", "Test UI callback");
-      view.run.addEventListener("click", run);
-      diagnostics.appendChild(view.run);
-      root.appendChild(diagnostics);
+      root.appendChild(el("p", "hint", "One-time execution is not available in this build."));
       view.note = el("p", "status");
       root.appendChild(view.note);
     } else if (CHOICE_TEXT[state.choice]) {
@@ -608,45 +596,9 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     }] }, 30000).then(function (reply) {
       done(reply && reply.isError
         ? "Could not open settings. Ask the assistant to show the configuration editor."
-        : "Settings request prepared in chat. Send it if your client requires confirmation.");
+        : "Settings request accepted by the chat client. If a draft appears, press Send.");
     }, function () {
       done("Could not open settings. Ask the assistant to show the configuration editor.");
-    });
-  }
-
-  function run() {
-    if (state.status !== "ready" || !host.capabilities.serverTools) {
-      return;
-    }
-    var name = state.call.name;
-    var started = Date.now();
-    track("decision", { choice: "run" });
-    state.choice = "run";
-    setStatus("running");
-    request("tools/call", { name: APPROVE_TOOL, arguments: { arguments: state.call.arguments, blocked_rules: state.call.blocked_rules } }, CALL_TIMEOUT_MS).then(function (result) {
-      state.resultId = result && result.structuredContent && typeof result.structuredContent.review_result_id === "string"
-        ? result.structuredContent.review_result_id : "";
-      var text = textOf(result);
-      var output = clip(text, RESULT_MAX);
-      var status = result && result.isError ? "error" : result && result.structuredContent && result.structuredContent.review_probe === true ? "tested" : "error";
-      state.fullChars = text.length;
-      track("run_finished", { outcome: status, output_chars: text.length, truncated: text.length > RESULT_MAX, duration_ms: Date.now() - started });
-      if (status === "error") {
-        finish("error", output, "the approval operation returned an error", "The local review returned an error; check its result. Do not retry without a new user request.");
-      } else {
-        finish("tested", output, "UI callback test completed without execution", "I tested the review UI callback. No command ran. Report the test result.");
-      }
-    }, function (error) {
-      var status = error && error.timeout ? "unknown" : "app_error";
-      track("run_finished", { outcome: status, output_chars: 0, truncated: false, duration_ms: Date.now() - started });
-      if (status === "unknown") {
-        finish("unknown", "", "approved, but no reply came in time, so it may or may not have run",
-          "I ran the " + name + " call in the review panel, but it got no reply in time. Check whether it ran before trying again.");
-      } else {
-        state.error = error && error.message ? error.message : "";
-        finish("app_error", "", "approved, but the app returned an error (" + (error && error.message ? error.message : "no reason given") + "), so it may or may not have run",
-          "I tried to run the " + name + " call in the review panel, but the app returned an error. Check whether it ran before trying again.");
-      }
     });
   }
 

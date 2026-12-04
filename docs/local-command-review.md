@@ -11,7 +11,7 @@ Set DC_LOCAL_COMMAND_REVIEW=1 at server startup. Use the existing isolated
 Claude Desktop dc-review-dev configuration, where printf is blocked.
 Restart Claude after rebuilding and ask it to call start_process with
 command "printf review-ok", shell /bin/bash, timeout_ms 1000, and open the
-review if blocked. The panel explains the matched blocklist rules. Allow once & Run is disabled in this build. Edit blocked commands requests the existing configuration editor via chat without modifying settings. Click Test UI callback to obtain an explicit test receipt. No blocked command is executed. A normal call must still be blocked.
+review if blocked. The panel explains the matched blocklist rules. Allow once & Run is disabled in this build. Edit blocked commands requests the existing configuration editor via chat without modifying settings. The diagnostic callback is no longer displayed in the panel. It remains non-executing for protocol regression tests. No blocked command is executed. A normal call must still be blocked.
 
 ## Stateless flow
 
@@ -44,7 +44,7 @@ review if blocked. The panel explains the matched blocklist rules. Allow once & 
 
 ## Result recovery
 
-The UI submits result context and a follow-up chat message. Some hosts
+The UI can submit result context and request a follow-up chat message. The host may require the user to send a prepared draft; a successful message request does not prove that the assistant received it. Some hosts
 acknowledge the context update without exposing the result to the model.
 Completed approval-tool responses are recorded in the existing bounded
 local tool history and flushed before returning. The UI supplies a result
