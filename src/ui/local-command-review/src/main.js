@@ -14,7 +14,6 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var LONG_LINES = 25;
   var UI_EVENT_TOOL = "track_ui_event";
   var APPROVE_TOOL = "approve_reviewed_call";
-  var ICON = "${DC_ICON}";
   // Control, bidi, invisible and tag characters can disguise a command, so they are shown as codes.
   var HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
 
@@ -24,7 +23,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var bridge = createToolBridge();
   var reviewInput = null;
   var refreshStarted = false;
-  var state = { call: null, info: null, status: "ready", choice: "", outcome: "", delivery: "", result: "", error: "", fullChars: 0, expanded: false };
+  var state = { call: null, info: null, status: "ready", choice: "", outcome: "", delivery: "", result: "", resultId: "", error: "", fullChars: 0, expanded: false };
   var view = {};
   var shownTracked = false;
 
@@ -43,8 +42,8 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   };
 
   var DELIVERY_TEXT = {
-    sent: "The result went to the assistant.",
-    next: "The assistant gets the result with your next message.",
+    sent: "Result handoff requested. The assistant can also recover the recorded result.",
+    next: "Result context was submitted for your next message.",
     none: "The assistant has not seen the result. It is shown below."
   };
 
@@ -518,7 +517,9 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       if (state.fullChars > RESULT_MAX) {
         lines.push("The result above is cut: it shows " + RESULT_MAX + " of " + state.fullChars + " characters.");
       }
-      if (state.status === "ran" || state.status === "error") {
+      if (state.resultId) {
+        retrieve = " To recover this exact result, call get_recent_tool_calls with toolName approve_reviewed_call and maxResults 50; find review_result_id " + state.resultId + ". Do not execute again.";
+      } else if (state.status === "ran" || state.status === "error") {
         retrieve = " If the result is missing, do not run the call again to get it.";
       }
     }
@@ -537,7 +538,9 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       if (!caps.message) {
         return hasContext ? "next" : "none";
       }
-      var text = prompt + (!output ? "" : hasContext
+      var text = prompt + (state.resultId
+        ? " Read the recorded result using get_recent_tool_calls with toolName approve_reviewed_call and maxResults 50. Match review_result_id " + state.resultId + ". Do not rerun the command."
+        : !output ? "" : hasContext
         ? " If you cannot see its result, say so and do not run the call again."
         : " Its output is shown only in the panel, not to you; ask me for what you need instead of running it again.");
       return request("ui/message", { role: "user", content: [{ type: "text", text: text }] }, 30000).then(function (reply) {
@@ -581,6 +584,8 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     state.choice = "run";
     setStatus("running");
     request("tools/call", { name: APPROVE_TOOL, arguments: { arguments: state.call.arguments, blocked_rules: state.call.blocked_rules } }, CALL_TIMEOUT_MS).then(function (result) {
+      state.resultId = result && result.structuredContent && typeof result.structuredContent.review_result_id === "string"
+        ? result.structuredContent.review_result_id : "";
       var text = textOf(result);
       var output = clip(text, RESULT_MAX);
       var status = result && result.isError ? "error" : "ran";

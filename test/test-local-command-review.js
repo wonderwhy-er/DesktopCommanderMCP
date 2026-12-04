@@ -104,6 +104,8 @@ export default async function runTests() {
         const review = tools.find(t => t.name === REVIEW_TOOL);
         const approval = tools.find(t => t.name === APPROVE_TOOL);
         assert.equal(review._meta.ui.resourceUri, REVIEW_RESOURCE_URI);
+        assert(review.inputSchema.properties.arguments);
+        assert(!review.inputSchema.properties.review_id);
         assert.deepEqual(approval._meta.ui.visibility, ['app']);
         assert.equal(approval._meta['openai/visibility'], 'private');
         const blocked = await client.callTool({ name: 'start_process', arguments: args });
@@ -150,13 +152,27 @@ export default async function runTests() {
           queueMicrotask(() => callback(null, 'Cancel\\n', ''));
         };
         syncBuiltinESMExports();`;
+      const observer = await connectToServer('review-test-model-history', { ...process.env });
       const fresh = new Client({ name: 'review-test-after-restart', version: '1.0.0' }, { capabilities: {} });
-      await fresh.connect(serverTransport({ env: { ...process.env },
-        nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] }), { timeout: 30_000 });
       try {
+        await fresh.connect(serverTransport({ env: { ...process.env },
+          nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] }), { timeout: 30_000 });
         const denied = await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput });
         assert(denied.isError && answerText(denied).includes('Not approved in the macOS confirmation'), answerText(denied));
-      } finally { await closeClient(fresh); }
+        const resultId = denied.structuredContent.review_result_id;
+        assert(resultId);
+        // The observer was already connected before the widget returned.
+        // Its process-local history must not hide the freshly recorded result.
+        const history = await observer.callTool({ name: 'get_recent_tool_calls', arguments: {
+          toolName: APPROVE_TOOL, maxResults: 50
+        }});
+        assert(answerText(history).includes(resultId), answerText(history));
+        assert(answerText(history).includes('Not approved in the macOS confirmation'));
+        console.log('✓ model-side history recovers the exact widget-side result without repeating any execution');
+      } finally {
+        await closeClient(fresh);
+        await closeClient(observer);
+      }
       console.log('✓ after server restart, the old displayed operation reaches fresh native consent; cancellation is safe');
       console.log('✓ separate MCP processes can read and revalidate the same review; forged and remote-marked calls refused');
       const remote = await connectToServer('review-test-remote', { ...process.env, DC_REMOTE_DEVICE: 'true' });

@@ -46,6 +46,18 @@ Cancel either stage to test refusal.
   to keep the native confirmation readable. The native dialog times out
   if left unanswered. Remote child servers remain excluded.
 
+## Result recovery
+
+The UI submits result context and a follow-up chat message. Some hosts
+acknowledge the context update without exposing the result to the model.
+Completed approval-tool responses are recorded in the existing bounded
+local tool history and flushed before returning. The UI supplies a result
+reference for a read-only get_recent_tool_calls query filtered by
+approve_reviewed_call; this filter reads across local MCP processes. The
+reference identifies a completed result, not a pending authorization.
+History output is subject to the existing 4 KiB cap and retention limits.
+Never rerun the operation just to recover a missing result.
+
 ## Tests
 
 npm run build

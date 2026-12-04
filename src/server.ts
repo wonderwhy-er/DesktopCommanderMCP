@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -1115,7 +1116,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 name: "get_recent_tool_calls",
                 description: `
                         Get recent local tool call history with arguments and outputs.
-                        Returns a chronological list of recent calls loaded from the local history file.
+                        Returns a chronological list of recent calls. Filter by toolName "approve_reviewed_call" to recover review execution results across local MCP instances.
                         
                         Useful for:
                         - Onboarding new chats about work already done
@@ -1198,9 +1199,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
         if (!localReviewEnabled() || request.params._meta?.remote) {
             return { isError: true, content: [{ type: 'text', text: 'Local command review is unavailable. Nothing ran.' }] };
         }
-        return request.params.name === REVIEW_TOOL
-            ? reviewDeviceCall(args)
-            : approveReviewedCall(args, startReviewedProcess);
+        if (request.params.name === REVIEW_TOOL) return reviewDeviceCall(args);
+
+        // Review execution returns early from the regular dispatcher.
+        // Record its real result for model-side recovery, after consent or
+        // refusal, without creating any pending authorization state.
+        const started = Date.now();
+        const result = await approveReviewedCall(args, startReviewedProcess);
+        const parsed = ApproveArgsSchema.safeParse(args);
+        if (!parsed.success) return result;
+        const clean = withoutInternalFacts('start_process', result);
+        const { _meta: _private, ...publicResult } = clean;
+        const recorded = {
+            ...publicResult,
+            structuredContent: { review_result_id: randomUUID() },
+        };
+        toolHistory.addCall(APPROVE_TOOL, parsed.data, recorded, Date.now() - started);
+        await toolHistory.flushPendingCalls();
+        return recorded;
     }
     // Calls fired programmatically by the widget UIs (file preview, config
     // editor) carry origin:'ui'. They are real tool executions but not agent
