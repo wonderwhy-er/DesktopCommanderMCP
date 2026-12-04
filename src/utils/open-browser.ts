@@ -54,8 +54,8 @@ export async function openWelcomePage(clientName?: string): Promise<void> {
 /**
  * Open the Remote sign-in page for the welcome-page login test. After sign-in
  * it sends the user on to the welcome page.
- * One query param only: Windows `start` would split the URL on '&', so a
- * DC_LOCAL_LOGIN_URL override must have no query of its own.
+ * One query param only: on Windows, `start` cuts the URL at '&', so an
+ * override with its own query loses local_login there.
  */
 export async function openWelcomeLoginPage(clientName?: string): Promise<void> {
   const url = new URL(process.env.DC_LOCAL_LOGIN_URL || 'https://auth.desktopcommander.app/');
