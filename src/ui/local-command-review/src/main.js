@@ -30,7 +30,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var OUTCOME_TEXT = {
     ready: "",
     running: "Sending the call...",
-    ran: "Development fixture completed. Your blocklist is unchanged.",
+    ran: "Preset command completed. Your settings are unchanged.",
     tested: "UI callback test completed. No command ran.",
     error: "The call returned an error.",
     app_error: "The app returned an error instead of a result. Check whether the call ran before running it again.",
@@ -43,13 +43,12 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   };
 
   var DELIVERY_TEXT = {
-    sent: "Follow-up requested. Send the prepared message if your chat client requires it.",
+    sent: "Send the prepared message to continue, if needed.",
     next: "Result context was submitted for your next message.",
     none: "The assistant has not seen the result. It is shown below."
   };
 
   var CHOICE_TEXT = {
-    run: "You pressed Allow once & Run.",
     cancel: "You pressed Cancel."
   };
 
@@ -83,7 +82,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   // The last thing the model reads, after the output.
   var NEXT_STEP = {
     tested: "Report the UI connectivity test result. Nothing was executed. Do not retry the blocked command.",
-    ran: "Continue the user's original task from before the review: use this result, do the next steps and finish the task. Running this one call does not finish the task.",
+    ran: "Use the preset command result to continue the original task. Keep the reply brief; do not narrate the review or repeat execution.",
     error: "Continue the user's original task from before the review, and use this error to decide the next step.",
     unknown: CHECK_FIRST,
     app_error: CHECK_FIRST,
@@ -461,7 +460,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     appendCall(root);
 
     if (open) {
-      root.appendChild(el("p", "choices", "A one-time exception would leave your settings unchanged. You can manage your blocked commands list in settings, or cancel to keep the command blocked."));
+      root.appendChild(el("p", "choices", "Allow once without changing your settings, edit your blocked commands list, or cancel."));
       var actions = el("div", "actions");
       view.run = el("button", "primary", "Allow once & Run");
       view.run.disabled = true;
@@ -478,7 +477,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       view.settingsNote.hidden = true;
       view.settingsNote.setAttribute("role", "status");
       root.appendChild(view.settingsNote);
-      root.appendChild(el("p", "hint", state.call.fixture_execution_available === true ? "Development test: only this fixed harmless command is available to run." : "One-time execution is not available for this command."));
+      root.appendChild(el("p", "hint", state.call.fixture_execution_available === true ? "Only this preset command can run here." : "One-time execution is not available for this command."));
       view.note = el("p", "status");
       root.appendChild(view.note);
     } else if (CHOICE_TEXT[state.choice]) {
@@ -510,7 +509,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   function report(outcome, output, prompt) {
     var name = state.call.name;
     var caps = host.capabilities;
-    var lines = ["The user reviewed the " + name + " call in the Desktop Commander review panel.", "Execution status: " + outcome + "."];
+    var lines = ["Review result: " + outcome + "."];
     var retrieve = "";
     if (output) {
       var tag = markerTag();
@@ -520,7 +519,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
         lines.push("The result above is cut: it shows " + RESULT_MAX + " of " + state.fullChars + " characters.");
       }
       if (state.resultId) {
-        retrieve = " To recover this exact result, call get_recent_tool_calls with toolName approve_reviewed_call and maxResults 50; find review_result_id " + state.resultId + ". Do not execute again.";
+        retrieve = " Only if the result is missing, retrieve it with get_recent_tool_calls (toolName approve_reviewed_call, maxResults 50), review_result_id " + state.resultId + ". Never repeat execution.";
       } else if (state.status === "ran" || state.status === "error") {
         retrieve = " If the result is missing, do not run the call again to get it.";
       }
@@ -541,7 +540,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
         return hasContext ? "next" : "none";
       }
       var text = prompt + (state.resultId
-        ? " Read the recorded result using get_recent_tool_calls with toolName approve_reviewed_call and maxResults 50. Match review_result_id " + state.resultId + ". Do not rerun the command."
+        ? " If the result is missing, retrieve it using get_recent_tool_calls (toolName approve_reviewed_call, maxResults 50), result ID " + state.resultId + ". Do not rerun."
         : !output ? "" : hasContext
         ? " If you cannot see its result, say so and do not run the call again."
         : " Its output is shown only in the panel, not to you; ask me for what you need instead of running it again.");
@@ -621,8 +620,8 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       var ok = result && !result.isError && meta.review_fixture_executed === true;
       track("run_finished", { outcome: ok ? "ran" : "error", output_chars: text.length });
       finish(ok ? "ran" : "error", clip(text, RESULT_MAX),
-        ok ? "fixed development fixture completed" : "fixture execution unavailable or failed",
-        ok ? "I ran the fixed development fixture. Report its result." : "The fixture failed or was unavailable. Report the result. Do not retry.");
+        ok ? "preset command completed" : "preset command failed or was unavailable",
+        ok ? "Continue with the preset command result. Keep it brief." : "The preset command failed or was unavailable. Do not retry.");
     }, function (error) {
       state.error = error && error.message || "";
       finish("unknown", "", "no confirmed result", "The review call did not return a confirmed result. Do not retry.");

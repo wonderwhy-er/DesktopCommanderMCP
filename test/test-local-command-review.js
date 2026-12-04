@@ -109,7 +109,7 @@ export default async function runTests() {
         assert.equal(panel._meta[REVIEW_META_KEY].arguments.command, args.command);
         const resource = await client.readResource({ uri: REVIEW_RESOURCE_URI });
         const html = resource.contents[0].text;
-        assert(!html.includes('Test UI callback') && html.includes('in your blocked commands list') && html.includes('Allow once & Run') && html.includes('Edit blocked commands'));
+        assert(!html.includes('Test UI callback') && !html.includes('Development test:') && html.includes('in your blocked commands list') && html.includes('Allow once & Run') && html.includes('Edit blocked commands'));
         assert(html.includes('approve_reviewed_call') && html.includes('ui/initialize'));
         assert.equal(panel.structuredContent.review.arguments.command, args.command);
         assert.deepEqual(panel.structuredContent.review.blocked_rules, ['printf']);
@@ -161,6 +161,7 @@ export default async function runTests() {
         assert(before.isError);
         const panel = await fixtureClient.callTool({ name: REVIEW_TOOL, arguments: { arguments: fixture.arguments } });
         assert.equal(panel.structuredContent.review.fixture_execution_available, true);
+        assert(answerText(panel).includes('no further tool calls are needed'));
         const result = await fixtureClient.callTool({ name: APPROVE_TOOL, arguments: fixture });
         assert(!result.isError && result.structuredContent.review_fixture_executed === true, answerText(result));
         assert.equal(answerText(result).trim(), 'hello from review test');

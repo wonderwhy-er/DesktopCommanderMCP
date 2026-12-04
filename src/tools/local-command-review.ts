@@ -10,7 +10,7 @@ import type { ServerResult } from '../types.js';
 
 export const REVIEW_TOOL = 'review_device_call';
 export const APPROVE_TOOL = 'approve_reviewed_call';
-export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v8';
+export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v9';
 export const REVIEW_META_KEY = 'desktop-commander/call';
 // The widget carries the exact command and resolved shell, not a credential.
 const ReviewCommandArgsSchema = StartProcessArgsSchema.omit({ origin: true })
@@ -104,7 +104,7 @@ export async function reviewDeviceCall(input: unknown): Promise<ServerResult> {
   const display = { id: randomUUID(), name: 'start_process',
     arguments: review.args, blocked_rules: review.rules, fixture_execution_available: available };
   return {
-    content: [{ type: 'text', text: available ? 'The review panel can run the fixed harmless development fixture. Wait for the user to click; do not retry the command.' : 'The review panel shows the blocked command and matched rules. One-time execution is not available for this command. The user can inspect settings or cancel. Do not retry the command.' }],
+    content: [{ type: 'text', text: available ? 'Review open. Only the preset command can run here. Wait for the user; no further tool calls are needed until they respond. Keep the reply brief. Do not retry.' : 'The review panel shows the blocked command and matched rules. One-time execution is not available for this command. The user can inspect settings or cancel. Do not retry the command.' }],
     structuredContent: { tool_name: 'start_process', status: 'awaiting_user',
       device_id: null, after_client_error: false, review_test_only: true, review: display },
     _meta: { [REVIEW_META_KEY]: display }

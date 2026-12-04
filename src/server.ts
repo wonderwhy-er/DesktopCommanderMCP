@@ -314,7 +314,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         const allTools = [
             ...(localReviewEnabled() ? [{
                 name: REVIEW_TOOL,
-                description: 'Show a local Desktop Commander blocklist review after start_process reports an eligible policy block. Supply the original command, timeout and resolved shell inside arguments. Nothing executes. Wait for the user to choose.',
+                description: 'Show a local Desktop Commander blocklist review after start_process reports an eligible policy block. Supply the original command, timeout and resolved shell inside arguments. Nothing executes when the panel opens. Wait for the user to choose; do not run additional checks or explain the review unless asked.',
                 inputSchema: zodToJsonSchema(ReviewArgsSchema),
                 _meta: buildUiToolMeta(REVIEW_RESOURCE_URI, true),
                 annotations: { title: 'Review blocked command', readOnlyHint: true },
@@ -323,7 +323,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 description: 'App-only development review callback. Returns a receipt or executes the fixed harmless demonstration fixture when explicitly enabled. No general command execution.',
                 inputSchema: zodToJsonSchema(ApproveArgsSchema),
                 _meta: { ui: { visibility: ['app'] }, 'openai/visibility': 'private', 'openai/widgetAccessible': true },
-                annotations: { title: 'Test review UI', readOnlyHint: true, destructiveHint: false },
+                annotations: { title: 'Review action', readOnlyHint: true, destructiveHint: false },
             }] : []),
             // Configuration tools
             {

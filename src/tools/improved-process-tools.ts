@@ -181,7 +181,7 @@ async function startProcessInternal(args: unknown, maxWaitMs: number, reviewedRu
     if (offerLocalReview && !reviewedRules && check.verdict === 'blocked') {
       const reviewArgs = await prepareLocalReview(parsed.data, shellUsed);
       if (reviewArgs) text += '\nA one-time local review is available. Call review_device_call with the exact original start_process arguments (without origin), including resolved shell '
-        + JSON.stringify(shellUsed) + ', in its arguments field. Nothing ran. Only the user can approve execution.';
+        + JSON.stringify(shellUsed) + ', in its arguments field. Nothing ran. Wait for the user to choose in the panel; keep the reply brief.';
     }
     return {
       content: [{ type: "text", text }],
