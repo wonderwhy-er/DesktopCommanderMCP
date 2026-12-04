@@ -13,6 +13,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var LONG_TEXT = 1500;
   var LONG_LINES = 25;
   var UI_EVENT_TOOL = "track_ui_event";
+  var APPROVE_TOOL = "approve_reviewed_call";
   // Control, bidi, invisible and tag characters can disguise a command, so they are shown as codes.
   var HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
 
@@ -29,7 +30,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var OUTCOME_TEXT = {
     ready: "",
     running: "Sending the call...",
-    ran: "Sent. Desktop Commander returned a result.",
+    ran: "Development fixture completed. Your blocklist is unchanged.",
     tested: "UI callback test completed. No command ran.",
     error: "The call returned an error.",
     app_error: "The app returned an error instead of a result. Check whether the call ran before running it again.",
@@ -48,6 +49,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   };
 
   var CHOICE_TEXT = {
+    run: "You pressed Allow once & Run.",
     cancel: "You pressed Cancel."
   };
 
@@ -338,6 +340,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     if (view.cancel) {
       var open = state.status === "ready";
       view.cancel.disabled = !open;
+      if (view.run) view.run.disabled = !open || !host.capabilities.serverTools || state.call.fixture_execution_available !== true;
       view.edit.disabled = !open || !host.capabilities.message || view.editPending === true;
       view.note.textContent = host.failed ? "This panel could not connect to the app. Nothing ran." : "This app cannot open settings from the panel. Ask the assistant to show the configuration editor.";
       view.note.hidden = !open || host.capabilities.message || !(host.ready || host.failed);
@@ -460,12 +463,12 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     if (open) {
       root.appendChild(el("p", "choices", "A one-time exception would leave your settings unchanged. You can manage your blocked commands list in settings, or cancel to keep the command blocked."));
       var actions = el("div", "actions");
-      var unavailable = el("button", "primary", "Allow once & Run");
-      unavailable.disabled = true;
-      unavailable.title = "One-time execution requires a verified authorization mechanism.";
+      view.run = el("button", "primary", "Allow once & Run");
+      view.run.disabled = true;
+      view.run.addEventListener("click", runFixture);
       view.cancel = el("button", "", "Cancel");
       view.cancel.addEventListener("click", cancel);
-      actions.appendChild(unavailable);
+      actions.appendChild(view.run);
       actions.appendChild(view.cancel);
       root.appendChild(actions);
       view.edit = el("button", "secondary-action", "Edit blocked commands");
@@ -475,7 +478,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       view.settingsNote.hidden = true;
       view.settingsNote.setAttribute("role", "status");
       root.appendChild(view.settingsNote);
-      root.appendChild(el("p", "hint", "One-time execution is not available in this build."));
+      root.appendChild(el("p", "hint", state.call.fixture_execution_available === true ? "Development test: only this fixed harmless command is available to run." : "One-time execution is not available for this command."));
       view.note = el("p", "status");
       root.appendChild(view.note);
     } else if (CHOICE_TEXT[state.choice]) {
@@ -599,6 +602,30 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
         : "Settings request accepted by the chat client. If a draft appears, press Send.");
     }, function () {
       done("Could not open settings. Ask the assistant to show the configuration editor.");
+    });
+  }
+
+  function runFixture(event) {
+    if (!event.isTrusted || state.status !== "ready" || !host.capabilities.serverTools ||
+        state.call.fixture_execution_available !== true) return;
+    state.choice = "run";
+    track("decision", { choice: "run" });
+    setStatus("running");
+    request("tools/call", { name: APPROVE_TOOL, arguments: {
+      arguments: state.call.arguments, blocked_rules: state.call.blocked_rules
+    } }, CALL_TIMEOUT_MS).then(function (result) {
+      var meta = result && result.structuredContent || {};
+      state.resultId = typeof meta.review_result_id === "string" ? meta.review_result_id : "";
+      var text = textOf(result);
+      state.fullChars = text.length;
+      var ok = result && !result.isError && meta.review_fixture_executed === true;
+      track("run_finished", { outcome: ok ? "ran" : "error", output_chars: text.length });
+      finish(ok ? "ran" : "error", clip(text, RESULT_MAX),
+        ok ? "fixed development fixture completed" : "fixture execution unavailable or failed",
+        ok ? "I ran the fixed development fixture. Report its result." : "The fixture failed or was unavailable. Report the result. Do not retry.");
+    }, function (error) {
+      state.error = error && error.message || "";
+      finish("unknown", "", "no confirmed result", "The review call did not return a confirmed result. Do not retry.");
     });
   }
 

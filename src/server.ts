@@ -320,7 +320,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 annotations: { title: 'Review blocked command', readOnlyHint: true },
             }, {
                 name: APPROVE_TOOL,
-                description: 'App-only review connectivity test. Validates the displayed operation and returns a test receipt. Does not execute commands.',
+                description: 'App-only development review callback. Returns a receipt or executes the fixed harmless demonstration fixture when explicitly enabled. No general command execution.',
                 inputSchema: zodToJsonSchema(ApproveArgsSchema),
                 _meta: { ui: { visibility: ['app'] }, 'openai/visibility': 'private', 'openai/widgetAccessible': true },
                 annotations: { title: 'Test review UI', readOnlyHint: true, destructiveHint: false },
@@ -1203,8 +1203,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
         // Record its real result for model-side recovery, after consent or
         // refusal, without creating any pending authorization state.
         const started = Date.now();
-        // A non-executing test of the app-only call and result path. App
-        // visibility alone is not verified evidence of human authorization.
+        // Development-only receipt or fixed harmless fixture. App visibility
+        // alone is not verified evidence of human authorization.
         const result = await testReviewedCall(args);
         const parsed = ApproveArgsSchema.safeParse(args);
         if (!parsed.success) return result;
@@ -1212,7 +1212,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
         const { _meta: _private, ...publicResult } = clean;
         const recorded = {
             ...publicResult,
-            structuredContent: { review_probe: (result.structuredContent as Record<string, unknown> | undefined)?.review_probe === true, review_result_id: randomUUID() },
+            structuredContent: { review_probe: (result.structuredContent as Record<string, unknown> | undefined)?.review_probe === true, review_fixture_executed: (result.structuredContent as Record<string, unknown> | undefined)?.review_fixture_executed === true, review_result_id: randomUUID() },
         };
         toolHistory.addCall(APPROVE_TOOL, parsed.data, recorded, Date.now() - started);
         await toolHistory.flushPendingCalls();

@@ -154,6 +154,21 @@ export default async function runTests() {
         await closeClient(fresh);
         await closeClient(observer);
       }
+      const fixtureClient = await connectToServer('review-test-fixed-fixture', { ...process.env, DC_LOCAL_REVIEW_FIXTURE: '1' });
+      try {
+        const fixture = { arguments: { command: 'printf "hello from review test\\n"', shell: '/bin/bash', timeout_ms: 10000 }, blocked_rules: ['printf'] };
+        const before = await fixtureClient.callTool({ name: 'start_process', arguments: fixture.arguments });
+        assert(before.isError);
+        const panel = await fixtureClient.callTool({ name: REVIEW_TOOL, arguments: { arguments: fixture.arguments } });
+        assert.equal(panel.structuredContent.review.fixture_execution_available, true);
+        const result = await fixtureClient.callTool({ name: APPROVE_TOOL, arguments: fixture });
+        assert(!result.isError && result.structuredContent.review_fixture_executed === true, answerText(result));
+        assert.equal(answerText(result).trim(), 'hello from review test');
+        assert((await fixtureClient.callTool({ name: APPROVE_TOOL, arguments: approvalInput })).isError);
+        assert((await fixtureClient.callTool({ name: 'start_process', arguments: fixture.arguments })).isError);
+        assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
+        console.log('✓ fixed development fixture produces real output, other callbacks refuse, ordinary block remains');
+      } finally { await closeClient(fixtureClient); }
       console.log('✓ separate MCP processes can read and revalidate the same review; forged and remote-marked calls refused');
       const remote = await connectToServer('review-test-remote', { ...process.env, DC_REMOTE_DEVICE: 'true' });
       try {

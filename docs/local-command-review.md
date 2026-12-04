@@ -11,7 +11,20 @@ Set DC_LOCAL_COMMAND_REVIEW=1 at server startup. Use the existing isolated
 Claude Desktop dc-review-dev configuration, where printf is blocked.
 Restart Claude after rebuilding and ask it to call start_process with
 command "printf review-ok", shell /bin/bash, timeout_ms 1000, and open the
-review if blocked. The panel explains the matched blocklist rules. Allow once & Run is disabled in this build. Edit blocked commands requests the existing configuration editor via chat without modifying settings. The diagnostic callback is no longer displayed in the panel. It remains non-executing for protocol regression tests. No blocked command is executed. A normal call must still be blocked.
+review if blocked. The panel explains the matched blocklist rules. For the
+isolated development connector only, set DC_LOCAL_REVIEW_FIXTURE=1 at
+startup and review the exact command below (shell /bin/bash):
+
+    printf "hello from review test\n"
+
+Allow once & Run becomes available for that fixture only. It invokes
+a fixed /usr/bin/printf subprocess with literal arguments and no shell,
+returns its actual output, and never changes the blocklist. Other
+operations remain unavailable. This is a fixed integration fixture,
+not a general command-exception authorization mechanism.
+
+Edit blocked commands requests the existing configuration editor via
+chat without modifying settings.
 
 ## Stateless flow
 
@@ -23,9 +36,10 @@ review if blocked. The panel explains the matched blocklist rules. Allow once & 
   arguments and rule list. It does not take an approval boolean or an
   identifier for a pending operation. The server independently checks
   current policy and refuses changed rule matches or parser failures.
-- The experimental app-only callback returns a connectivity receipt, not
-  execution or authorization. The existing internal consent-gated path is
-  not exposed as an executing MCP callback.
+- The experimental app-only callback returns a connectivity receipt by
+  default. The separate opt-in fixture mode runs only the fixed harmless
+  development subprocess. The internal consent-gated execution path is
+  not exposed as a general executing MCP callback.
 - No pending review map, durable storage, TTL, approval token, or service.
   The presentation identifier is only for widget state/analytics.
   A review can be opened in one process and approved in another. No
@@ -38,7 +52,7 @@ review if blocked. The panel explains the matched blocklist rules. Allow once & 
   execution requires a fresh in-chat approval, including repeated calls.
 - App-only visibility is a host convention, not independently verified
   proof of a human click. No extra confirmation protocol or device popup
-  is used. Actual one-time exception execution is not enabled by this test.
+  is used. General one-time exception execution is not enabled by this test.
 - Only bounded printable ASCII commands, shells and rules are eligible.
   Remote child servers remain excluded.
 

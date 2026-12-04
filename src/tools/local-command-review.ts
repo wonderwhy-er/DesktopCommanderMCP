@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { z } from 'zod';
 import { commandManager } from '../command-manager.js';
 import { configManager } from '../config-manager.js';
@@ -8,7 +10,7 @@ import type { ServerResult } from '../types.js';
 
 export const REVIEW_TOOL = 'review_device_call';
 export const APPROVE_TOOL = 'approve_reviewed_call';
-export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v7';
+export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v8';
 export const REVIEW_META_KEY = 'desktop-commander/call';
 // The widget carries the exact command and resolved shell, not a credential.
 const ReviewCommandArgsSchema = StartProcessArgsSchema.omit({ origin: true })
@@ -31,6 +33,16 @@ export function localReviewEnabled(): boolean {
   return process.platform === 'darwin'
     && process.env.DC_LOCAL_COMMAND_REVIEW === '1'
     && process.env.DC_REMOTE_DEVICE !== 'true';
+}
+
+// Explicitly opted-in demonstration of a single harmless, fixed operation.
+// This is not authorization for executing caller-supplied commands.
+const FIXTURE_COMMAND = 'printf "hello from review test\\n"';
+const execFixedFile = promisify(execFile);
+function fixtureAvailable(review: Review): boolean {
+  return localReviewEnabled() && process.env.DC_LOCAL_REVIEW_FIXTURE === '1'
+    && review.args.command === FIXTURE_COMMAND && review.args.shell === '/bin/bash'
+    && review.rules.length === 1 && review.rules[0] === 'printf';
 }
 
 function refusal(text: string): ServerResult {
@@ -88,10 +100,11 @@ export async function reviewDeviceCall(input: unknown): Promise<ServerResult> {
   capture('server_local_command_review_created');
   // The random ID is only a widget presentation/analytics identifier.
   // It is not stored, sent to the approval tool, or used for authorization.
+  const available = fixtureAvailable(review);
   const display = { id: randomUUID(), name: 'start_process',
-    arguments: review.args, blocked_rules: review.rules };
+    arguments: review.args, blocked_rules: review.rules, fixture_execution_available: available };
   return {
-    content: [{ type: 'text', text: 'The review panel shows the exact blocked command and matched rules. One-time execution is not available in this build. The user can inspect their settings or cancel. Do not retry the command.' }],
+    content: [{ type: 'text', text: available ? 'The review panel can run the fixed harmless development fixture. Wait for the user to click; do not retry the command.' : 'The review panel shows the blocked command and matched rules. One-time execution is not available for this command. The user can inspect settings or cancel. Do not retry the command.' }],
     structuredContent: { tool_name: 'start_process', status: 'awaiting_user',
       device_id: null, after_client_error: false, review_test_only: true, review: display },
     _meta: { [REVIEW_META_KEY]: display }
@@ -144,9 +157,9 @@ export async function approveReviewedCall(
   }
 }
 
-/** Test the private widget callback without turning visibility metadata into
- * authority to execute a blocked operation. No subprocess, policy mutation,
- * approval grant or pending review is created.
+/** Test the private widget callback. The opt-in fixture uses a fixed
+ * harmless subprocess; no caller-supplied command execution, policy
+ * mutation, approval grant or pending review is created.
  */
 export async function testReviewedCall(input: unknown): Promise<ServerResult> {
   const parsed = ApproveArgsSchema.safeParse(input);
@@ -155,6 +168,23 @@ export async function testReviewedCall(input: unknown): Promise<ServerResult> {
   if (!review) return refusal('Command is not eligible for review under the current policy. Nothing ran.');
   if (JSON.stringify(review.rules) !== JSON.stringify(parsed.data.blocked_rules)) {
     return refusal('Matched blocklist rules changed. Open a fresh review. Nothing ran.');
+  }
+  if (process.env.DC_LOCAL_REVIEW_FIXTURE === '1') {
+    if (!fixtureAvailable(review) || await policySnapshot() !== review.blocklist) {
+      return refusal('Only the fixed development fixture is available. Nothing ran.');
+    }
+    try {
+      // Fixed executable and arguments, no shell and no caller-controlled
+      // process input. Do not generalize this into an approval mechanism.
+      const { stdout } = await execFixedFile('/usr/bin/printf', ['%s\n', 'hello from review test'], {
+        shell: false, cwd: '/', env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+        timeout: 1000, maxBuffer: 4096,
+      });
+      return { content: [{ type: 'text', text: stdout }],
+        structuredContent: { review_fixture_executed: true } };
+    } catch {
+      return refusal('The development fixture could not complete.');
+    }
   }
   return {
     content: [{ type: 'text', text: 'UI-only callback reached Desktop Commander. Test receipt recorded. No command was executed; the blocklist is unchanged.' }],
