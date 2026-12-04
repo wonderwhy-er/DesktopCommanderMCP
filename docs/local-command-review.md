@@ -11,7 +11,7 @@ Set DC_LOCAL_COMMAND_REVIEW=1 at server startup. Use the existing isolated
 Claude Desktop dc-review-dev configuration, where printf is blocked.
 Restart Claude after rebuilding and ask it to call start_process with
 command "printf review-ok", shell /bin/bash, timeout_ms 1000, and open the
-review if blocked. Click Test UI callback. Expect an explicit test receipt. No blocked command is executed. A normal call must still be blocked.
+review if blocked. The panel explains the matched blocklist rules. Allow once & Run is disabled in this build. Edit blocked commands requests the existing configuration editor via chat without modifying settings. Click Test UI callback to obtain an explicit test receipt. No blocked command is executed. A normal call must still be blocked.
 
 ## Stateless flow
 

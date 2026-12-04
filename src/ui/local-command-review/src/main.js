@@ -328,8 +328,9 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   // The actual device-side rule matches come from the server, not the model.
   function leadText() {
     var rules = state.call.blocked_rules || [];
-    return "Desktop Commander blocked this command. Matched blocklist rules: " +
-      reveal(rules.join(", ")) + ". Your blocklist stays unchanged.";
+    return "Desktop Commander blocked this command because " +
+      reveal(rules.map(function (rule) { return '"' + rule + '"'; }).join(", ")) +
+      (rules.length === 1 ? " is" : " are") + " in your blocked commands list.";
   }
 
   function update() {
@@ -341,8 +342,9 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       var open = state.status === "ready";
       view.run.disabled = !open || !canRun;
       view.cancel.disabled = !open;
-      view.hint.textContent = "This is a UI connectivity test. Clicking Test sends a receipt request, not a command execution.";
-      view.hint.hidden = !open || !canRun;
+      view.hint.textContent = "One-time execution is not available in this test build. The callback test only checks the connection; it does not run the command.";
+      view.hint.hidden = !open;
+      view.edit.disabled = !open || !host.capabilities.message || view.editPending === true;
       view.note.textContent = host.failed ? "This panel could not connect to the app. Nothing ran." : "This app cannot send calls from the panel. Ask the assistant how to continue.";
       view.note.hidden = !open || canRun || !(host.ready || host.failed);
     }
@@ -387,13 +389,6 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
 
   function appendCall(parent) {
     var call = state.call;
-    // The model's words: what the call is for and, after a stop, its guess of why.
-    var said = [state.info.summary, state.info.likely_reason].filter(function (text) {
-      return typeof text === "string" && text;
-    });
-    if (said.length) {
-      parent.appendChild(el("p", "summary", reveal(said.join(" "))));
-    }
     var spec = viewOf(call.name);
     var headText = headOf(spec, call.arguments);
     // A head that fits is always shown in full, so the opened view does not repeat it.
@@ -463,22 +458,36 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     var root = document.getElementById("app");
     root.textContent = "";
     view = {};
-    root.appendChild(titleRow(el("h1", "", "Review blocked command")));
+    root.appendChild(titleRow(el("h1", "", "Command blocked")));
     view.lead = el("p", "lead");
     root.appendChild(view.lead);
     appendCall(root);
 
     if (open) {
+      root.appendChild(el("p", "choices", "A one-time exception would leave your settings unchanged. You can manage your blocked commands list in settings, or cancel to keep the command blocked."));
       var actions = el("div", "actions");
-      view.run = el("button", "primary", "Test UI callback");
+      var unavailable = el("button", "primary", "Allow once & Run");
+      unavailable.disabled = true;
+      unavailable.title = "One-time execution is unavailable in this test build.";
       view.cancel = el("button", "", "Cancel");
-      view.run.addEventListener("click", run);
       view.cancel.addEventListener("click", cancel);
-      actions.appendChild(view.run);
+      actions.appendChild(unavailable);
       actions.appendChild(view.cancel);
       root.appendChild(actions);
+      view.edit = el("button", "secondary-action", "Edit blocked commands");
+      view.edit.addEventListener("click", openSettings);
+      root.appendChild(view.edit);
+      view.settingsNote = el("p", "hint");
+      view.settingsNote.hidden = true;
+      view.settingsNote.setAttribute("role", "status");
+      root.appendChild(view.settingsNote);
+      var diagnostics = el("div", "diagnostics");
       view.hint = el("p", "hint");
-      root.appendChild(view.hint);
+      diagnostics.appendChild(view.hint);
+      view.run = el("button", "", "Test UI callback");
+      view.run.addEventListener("click", run);
+      diagnostics.appendChild(view.run);
+      root.appendChild(diagnostics);
       view.note = el("p", "status");
       root.appendChild(view.note);
     } else if (CHOICE_TEXT[state.choice]) {
@@ -574,6 +583,35 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       }
     }
     return Array.prototype.map.call(bytes, function (byte) { return (byte < 16 ? "0" : "") + byte.toString(16); }).join("");
+  }
+
+  // Request the existing settings editor through the chat host. A tool call
+  // inside this iframe cannot guarantee that a second widget will render.
+  // This action never changes the configuration or runs the blocked command.
+  function openSettings() {
+    if (state.status !== "ready" || !host.capabilities.message || view.editPending) return;
+    view.editPending = true;
+    update();
+    var note = view.settingsNote;
+    var currentEdit = view.edit;
+    note.hidden = false;
+    note.textContent = "Requesting the configuration editor…";
+    function done(text) {
+      if (view.edit !== currentEdit) return;
+      view.editPending = false;
+      note.textContent = text;
+      update();
+    }
+    request("ui/message", { role: "user", content: [{
+      type: "text",
+      text: "Open the Desktop Commander configuration editor using get_config so I can inspect my blocked commands list. Do not change any settings or execute the command."
+    }] }, 30000).then(function (reply) {
+      done(reply && reply.isError
+        ? "Could not open settings. Ask the assistant to show the configuration editor."
+        : "Settings request prepared in chat. Send it if your client requires confirmation.");
+    }, function () {
+      done("Could not open settings. Ask the assistant to show the configuration editor.");
+    });
   }
 
   function run() {

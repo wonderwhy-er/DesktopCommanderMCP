@@ -83,7 +83,7 @@ pre {
   font: 13px/1.4 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 summary { cursor: pointer; color: var(--muted); font-size: 13px; margin: 0 0 4px; }
-.actions { display: flex; gap: 8px; margin: 14px 0 8px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; }
 button {
   font: inherit;
   padding: 6px 16px;
@@ -115,3 +115,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .status.failed { color: var(--danger); }
 .result { margin-top: 6px; }
 .choice { margin: 14px 0 8px; font-weight: var(--font-weight-semibold, 600); }
+
+.choices { margin: 12px 0 0; }
+button.secondary-action { border: 0; background: transparent; padding: 3px 0; color: var(--muted); text-decoration: underline; font-size: 13px; }
+.diagnostics { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.diagnostics button { margin-top: 8px; }

@@ -109,7 +109,7 @@ export default async function runTests() {
         assert.equal(panel._meta[REVIEW_META_KEY].arguments.command, args.command);
         const resource = await client.readResource({ uri: REVIEW_RESOURCE_URI });
         const html = resource.contents[0].text;
-        assert(html.includes('Test UI callback') && html.includes('Matched blocklist rules'));
+        assert(html.includes('Test UI callback') && html.includes('in your blocked commands list') && html.includes('Allow once & Run') && html.includes('Edit blocked commands'));
         assert(html.includes('approve_reviewed_call') && html.includes('ui/initialize'));
         assert.equal(panel.structuredContent.review.arguments.command, args.command);
         assert.deepEqual(panel.structuredContent.review.blocked_rules, ['printf']);

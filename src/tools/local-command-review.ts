@@ -8,7 +8,7 @@ import type { ServerResult } from '../types.js';
 
 export const REVIEW_TOOL = 'review_device_call';
 export const APPROVE_TOOL = 'approve_reviewed_call';
-export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v5';
+export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v6';
 export const REVIEW_META_KEY = 'desktop-commander/call';
 // The widget carries the exact command and resolved shell, not a credential.
 const ReviewCommandArgsSchema = StartProcessArgsSchema.omit({ origin: true })
