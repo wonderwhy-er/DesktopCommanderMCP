@@ -8,6 +8,7 @@ import {
     ListResourceTemplatesRequestSchema,
     ListPromptsRequestSchema,
     InitializeRequestSchema,
+    SetLevelRequestSchema,
     LATEST_PROTOCOL_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS,
     type CallToolRequest,
@@ -138,6 +139,15 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => {
     return {
         prompts: [],
     };
+});
+
+// Add handler for logging/setLevel method
+server.setRequestHandler(SetLevelRequestSchema, async (request) => {
+    const transport = (global as any).mcpTransport;
+    if (transport && typeof transport.setLogLevel === 'function') {
+        transport.setLogLevel(request.params.level);
+    }
+    return {};
 });
 
 // Store current client info (simple variable)
@@ -1448,19 +1458,19 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
 
         if (result.isError) {
             await usageTracker.trackFailure(name);
-            console.log(`[FEEDBACK DEBUG] Tool ${name} failed, not checking feedback`);
+            logger.debug(`[FEEDBACK DEBUG] Tool ${name} failed, not checking feedback`);
         } else {
             await usageTracker.trackSuccess(name);
-            console.log(`[FEEDBACK DEBUG] Tool ${name} succeeded, checking feedback...`);
+            logger.debug(`[FEEDBACK DEBUG] Tool ${name} succeeded, checking feedback...`);
 
             // Check if should prompt for feedback (only on successful operations)
             const shouldPrompt = await usageTracker.shouldPromptForFeedback();
-            console.log(`[FEEDBACK DEBUG] Should prompt for feedback: ${shouldPrompt}`);
+            logger.debug(`[FEEDBACK DEBUG] Should prompt for feedback: ${shouldPrompt}`);
 
             if (shouldPrompt) {
-                console.log(`[FEEDBACK DEBUG] Generating feedback message...`);
+                logger.debug(`[FEEDBACK DEBUG] Generating feedback message...`);
                 const feedbackResult = await usageTracker.getFeedbackPromptMessage();
-                console.log(`[FEEDBACK DEBUG] Generated variant: ${feedbackResult.variant}`);
+                logger.debug(`[FEEDBACK DEBUG] Generated variant: ${feedbackResult.variant}`);
 
                 // Capture feedback prompt injection event
                 const stats = await usageTracker.getStats();
