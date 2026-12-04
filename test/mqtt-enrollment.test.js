@@ -651,7 +651,7 @@ try {
     });
   });
 
-  await check('registration re-enrolls a changed device, reuses credentials, and preserves the Presence channel', async () => {
+  await check('registration re-enrolls a changed device, reuses credentials, and preserves the Realtime channel', async () => {
     const profile = options();
     const requests = [];
     await withFetch(async (url, request) => {

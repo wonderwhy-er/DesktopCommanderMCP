@@ -8,8 +8,7 @@ import { VERSION } from '../version.js';
 export type RealtimeCounter =
     | 'explicit_subscribe_calls' | 'join_successes' | 'join_errors'
     | 'join_timeouts' | 'join_closures' | 'watchdog_recreates'
-    | 'socket_disconnects' | 'presence_attempts' | 'presence_successes'
-    | 'presence_failures' | 'readiness_write_failures';
+    | 'socket_disconnects' | 'readiness_write_failures';
 
 export type RealtimeWindow = Record<RealtimeCounter, number> & {
     event_version: number;
@@ -25,12 +24,11 @@ export type RealtimeWindow = Record<RealtimeCounter, number> & {
 const COUNTERS: readonly RealtimeCounter[] = [
     'explicit_subscribe_calls', 'join_successes', 'join_errors',
     'join_timeouts', 'join_closures', 'watchdog_recreates',
-    'socket_disconnects', 'presence_attempts', 'presence_successes',
-    'presence_failures', 'readiness_write_failures',
+    'socket_disconnects', 'readiness_write_failures',
 ];
 const DEGRADED: readonly RealtimeCounter[] = [
     'join_errors', 'join_timeouts', 'join_closures', 'watchdog_recreates',
-    'socket_disconnects', 'presence_failures', 'readiness_write_failures',
+    'socket_disconnects', 'readiness_write_failures',
 ];
 export class RealtimeHealthTelemetry {
     readonly processSessionId = randomUUID();

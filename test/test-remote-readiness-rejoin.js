@@ -1,15 +1,12 @@
 /**
- * Presence is best effort: it feeds the dashboard's online dot and nothing else.
- *
- * Tool calls are delivered over the joined channel and dispatched from the
- * device row, so a device is connected once the channel is joined and the row
- * says so. A failed track() must not hold that back, take a connected device
- * out of service, or keep ending its channel (2026-10-13: a Presence timeout on
- * Supabase's side ended the whole channel, and every rejoin published again).
+ * Readiness across rejoins: the device row says online exactly when the
+ * channel is joined, however the channel's drops and the row writes interleave.
+ * Tool calls are dispatched from the row, so a joined device must end online
+ * and a dropped one offline.
  *
  * Runs against fake Supabase objects; no network.
  * Runs as part of `npm test`, or standalone:
- *   npm run build && node test/test-remote-presence-best-effort.js
+ *   npm run build && node test/test-remote-readiness-rejoin.js
  */
 import assert from 'node:assert';
 import { RemoteChannel } from '../dist/remote-device/remote-channel.js';
@@ -40,14 +37,6 @@ class FakeChannel {
     });
     return this;
   }
-  /** realtime-js resolves track() with a status string; it never rejects. */
-  track() {
-    this.client.onTrack?.(this);
-    return Promise.resolve(this.client.trackResult);
-  }
-  untrack() {
-    return Promise.resolve('ok');
-  }
   unsubscribe() {
     this.state = 'leaving';
     return Promise.resolve({ error: null });
@@ -66,9 +55,6 @@ class FakeClient {
   channels = [];
   /** Every row write as it lands: { table, payload }. */
   writes = [];
-  trackResult = 'ok';
-  /** What Supabase does to the channel while track() is in flight. */
-  onTrack = null;
   /** While set, a status write lands only once this promise settles. */
   holdStatusWrite = null;
   /** The 1-based 'online' status write to refuse; 0 refuses none. */
@@ -204,72 +190,6 @@ async function test(name, fn) {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  await test('a joined channel is ready for tool calls even when presence fails', async () => {
-    const { rc, client } = makeRemoteChannel();
-    client.trackResult = 'timed out';
-
-    const ready = await join(rc);
-    await rc.statusWriteChain;
-
-    assert.strictEqual(ready, true,
-      'createChannel() rejected because track() failed; the joined channel can deliver tool calls');
-    assert.strictEqual(lastStatus(client), 'online',
-      `the row says ${lastStatus(client)}, so the server never picks this device`);
-  });
-
-  await test('presence failing never takes a connected device out of service', async () => {
-    const { rc, client } = makeRemoteChannel();
-    await withClock(async (clock) => {
-      assert.strictEqual(await join(rc), true, 'precondition: connected with presence working');
-      // Supabase drops the channel; from the rejoin on, every track() times out.
-      client.trackResult = 'timed out';
-      await rejoin(rc.channel, clock);
-      for (let i = 0; i < 60; i++) await tick(rc, clock);
-    });
-    await rc.statusWriteChain;
-
-    assert.strictEqual(rc.channel.state, 'joined', 'precondition: the channel stayed joined');
-    assert.strictEqual(lastStatus(client), 'online',
-      `the row says ${lastStatus(client)} for a joined device whose only failure is presence`);
-  });
-
-  await test('the heartbeat keeps a connected device online while presence fails', async () => {
-    const { rc, client } = makeRemoteChannel();
-    client.trackResult = 'timed out';
-    await join(rc);
-    const before = client.writes.length;
-
-    await rc.updateHeartbeat();
-
-    const heartbeats = client.writes.slice(before)
-      .filter((w) => 'last_seen' in w.payload && w.payload.status === 'online');
-    assert.strictEqual(heartbeats.length, 1,
-      'the heartbeat was skipped, so the server sweeps a connected device offline after 15 minutes');
-  });
-
-  await test('when presence ends the channel, the rejoined channel stays connected', async () => {
-    const { rc, client } = makeRemoteChannel();
-    let drops = 0;
-    client.trackResult = 'timed out';
-    // As on 2026-10-13: the Presence timeout ends the whole channel.
-    client.onTrack = (ch) => { ch.state = 'errored'; drops++; };
-
-    await withClock(async (clock) => {
-      await join(rc);
-      for (let i = 0; i < 12; i++) {      // two minutes of rejoins and health checks
-        if (rc.channel.state !== 'joined') await rejoin(rc.channel, clock);
-        await tick(rc, clock);
-      }
-    });
-    await rc.statusWriteChain;
-
-    assert.strictEqual(drops, 1,
-      `presence ended the channel ${drops} times in two minutes; each drop loses doorbells and reconnects`);
-    assert.strictEqual(rc.channel.state, 'joined', 'the rejoined channel did not stay joined');
-    assert.strictEqual(lastStatus(client), 'online',
-      `the row says ${lastStatus(client)} for a rejoined channel`);
-  });
-
   await test('a reconnect while the online write is still running ends with the row online', async () => {
     const { rc, client } = makeRemoteChannel();
     let release;
@@ -338,7 +258,7 @@ async function main() {
       `the row says ${lastStatus(client)} for a channel that is down, so the server sends it calls it cannot receive`);
   });
 
-  console.log(`\n${failures ? '🔴' : '✅'} remote presence best effort: ${failures} failing test(s).`);
+  console.log(`\n${failures ? '🔴' : '✅'} remote readiness across rejoins: ${failures} failing test(s).`);
   return !failures;
 }
 

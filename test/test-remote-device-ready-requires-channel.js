@@ -79,16 +79,6 @@ class FakeChannel {
         });
         return this;
     }
-    track() {
-        // realtime-js RESOLVES track() with a status string rather than
-        // rejecting, so a refused presence publication looks like this.
-        if (!this.client.presenceAcks) return Promise.resolve('timed out');
-        this.tracked = true;
-        return Promise.resolve('ok');
-    }
-    untrack() {
-        return Promise.resolve('ok');
-    }
     unsubscribe() {
         this.state = 'leaving';
         return Promise.resolve({ error: null });
@@ -126,7 +116,6 @@ class FakeClient {
     writes = []; // every update payload, in order
     statusWrites = []; // just the `status` values, in order
     channelJoins = true;
-    presenceAcks = true; // does the channel acknowledge track()?
     failOnlineWrite = false; // is the join's 'online' write refused?
     holdOnlineWrite = false; // leave the join's 'online' write in flight, forever
     /** Resolves once the 'online' write has been issued and is hanging. */
@@ -289,20 +278,6 @@ await test('registration does not claim the device is online before the channel 
             'even subscribed. The hosted service selects dispatch targets by `status`, so for that ' +
             'whole window it hands calls to a device with no delivery path and fails them fast.'
     );
-});
-
-// Presence only feeds the dashboard: doorbells arrive over the joined channel,
-// and dispatch reads the row. A join whose presence is never acknowledged is
-// therefore ready — on 2026-10-13 that state took tool calls down fleet-wide.
-await test('a joined channel whose presence is never acknowledged is still ready', async () => {
-    const { rc, client } = makeRemoteChannel(true, { presenceAcks: false });
-
-    await register(rc);
-    await flush(10);
-
-    assert.strictEqual(client.statusWrites.at(-1), 'online',
-        `the row ended ${JSON.stringify(client.statusWrites)}, so the server never picks a device ` +
-            'whose only failure is the dashboard signal');
 });
 
 // The join is not the end of it: it only matters once the row records it, and

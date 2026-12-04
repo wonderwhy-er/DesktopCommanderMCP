@@ -79,10 +79,6 @@ export const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const REALTIME_RECONNECT_BASE_MS = [1000, 2000, 5000, 10000, 20000, 40000, 80000, 120000] as const;
 const REALTIME_RECONNECT_FALLBACK_MS = 120000;
 const WATCHDOG_RECREATE_MAX_BACKOFF_MS = 120000;
-// Presence is best effort (dashboard only): a failed track() waits this long,
-// doubling, before the next one, since a track() timeout can end the channel.
-const PRESENCE_RETRY_BASE_MS = 5 * 60 * 1000;
-const PRESENCE_RETRY_MAX_MS = 60 * 60 * 1000;
 // Failed readiness writes are retried sooner: dispatch waits on them.
 const READINESS_RETRY_BASE_MS = 5_000;
 const READINESS_RETRY_MAX_MS = 60_000;
@@ -158,15 +154,6 @@ export function watchdogRecreateDelayMs(tries: number, random: () => number = Ma
 function backoffStepMs(failures: number, baseMs: number, maxMs: number): number {
     const attempt = Math.max(1, Math.floor(failures || 1));
     return Math.min(maxMs, baseMs * 2 ** Math.min(attempt - 1, 10));
-}
-
-/**
- * Wait before the next track() after failed ones, across SDK rejoins and
- * recreates. Never shorter than the step; up to 50% extra spreads the fleet.
- */
-export function presenceRecoveryDelayMs(failures: number, random: () => number = Math.random): number {
-    const stepMs = backoffStepMs(failures, PRESENCE_RETRY_BASE_MS, PRESENCE_RETRY_MAX_MS);
-    return Math.round(stepMs * (1 + 0.5 * Math.max(0, Math.min(1, random()))));
 }
 
 /** Full-jitter wait before retrying the readiness write after failed ones. */
@@ -264,17 +251,10 @@ export class RemoteChannel {
     private readinessInFlight: Promise<boolean> | null = null;
     private consecutiveReadinessFailures = 0;
     private nextReadinessAttemptAt = 0; // monotonic
-    /** Presence published on the current join. Dashboard only; never gates dispatch. */
-    private presenceTracked = false;
-    /** Re-entrancy guard: on a wedged socket each track() buffers for the full
-     * 10s push timeout, so 10s health ticks would stack pushes. */
-    private isTrackingPresence = false;
     // The SDK resets its rejoin timer on *every* SUBSCRIBED, even if the join
     // dies before it is ready. Count such joins across SDK/channel recreation.
     // Reset once the readiness write succeeds.
     private consecutiveUnreadyJoins = 0;
-    private consecutivePresenceFailures = 0;
-    private nextPresenceAttemptAt = 0; // monotonic; independent of Date.now skew correction
     /** performance.now() of the latest SUBSCRIBED; null while not joined. */
     private joinedAt: number | null = null;
 
@@ -942,73 +922,14 @@ export class RemoteChannel {
     }
 
     /**
-     * Publish presence for the dashboard. Best effort: one track() per call,
-     * no effect on readiness, and a growing cooldown after each failure — a
-     * track() timeout on the server can end the whole channel, and every
-     * rejoin would otherwise publish again.
-     */
-    private async trackPresence(recovered: number): Promise<void> {
-        if (this.isTrackingPresence || this.presenceInCooldown()) return;
-        const channel = this.channel;
-        if (!channel || channel.state !== 'joined') {
-            return;
-        }
-
-        this.isTrackingPresence = true;
-        this.realtimeHealth.record('presence_attempts');
-        let status: string;
-        try {
-            status = await channel.track({
-                device_id: this.deviceId,
-                device_name: this.deviceName,
-                app_version: VERSION,
-                platform: process.platform
-            });
-        } catch (trackErr: any) {
-            status = `threw: ${trackErr?.message}`;
-        } finally {
-            this.isTrackingPresence = false;
-        }
-
-        if (status === 'ok') {
-            // Presence dies with the channel that published it; a new one publishes its own.
-            if (this.channel !== channel) return;
-            this.realtimeHealth.record('presence_successes');
-            this.presenceTracked = true;
-            this.consecutivePresenceFailures = 0;
-            this.nextPresenceAttemptAt = 0;
-            console.log(`👋 Presence tracked (device ${this.deviceId})`);
-            captureRemote('remote_channel_presence_tracked', { recoveredAfterAttempts: recovered }).catch(() => { });
-            return;
-        }
-
-        this.realtimeHealth.record('presence_failures');
-        const current = this.channel === channel;
-        // A newer channel that already published owns the retry state.
-        if (!current && this.presenceTracked) return;
-        // Otherwise arm the cooldown even if the channel was replaced meanwhile:
-        // the failure is what ended it, and the next join must not publish at once.
-        this.consecutivePresenceFailures++;
-        const delayMs = presenceRecoveryDelayMs(this.consecutivePresenceFailures);
-        this.nextPresenceAttemptAt = performance.now() + delayMs;
-        if (current) this.presenceTracked = false;
-        console.warn(`⚠️ Presence not acknowledged (${status}) — retrying in ~${Math.round(delayMs / 60_000)} min; tool calls are unaffected`);
-        captureRemote('remote_channel_presence_track_error', { attempts: 1 }).catch(() => { });
-    }
-
-    /** Presence is withheld by its cooldown right now. Monotonic, so a Date.now
-     * skew correction cannot shorten or extend it. */
-    private presenceInCooldown(): boolean {
-        return performance.now() < this.nextPresenceAttemptAt;
-    }
-
-    /**
      * The complete `capabilities` JSONB value. The write replaces the whole
      * column, so a key left out here is dropped from the row.
      */
     private capabilitiesPayload(): Record<string, any> {
         return { 
             ...(this.mqttReady ? { transport_mqtt_v1: true } : {}),
+            // Doorbells for this device arrive on its own channel, not the user's.
+            transport_device_channel_v1: true,
             app_version: VERSION 
         };
     }
@@ -1022,23 +943,18 @@ export class RemoteChannel {
     private createChannel(): Promise<void> {
         return new Promise((resolve, reject) => {
             if (!this.client || !this.user?.id || !this.onToolCall || !this.deviceId) {
-                // deviceId is the presence KEY; a null key gets a random one and
-                // the dashboard's lookup by device id silently misses.
+                // deviceId is part of the topic; without it no doorbell arrives.
                 console.debug('[DEBUG] createChannel() failed - missing prerequisites');
                 return reject(new Error('Client not initialized or missing subscription parameters'));
             }
 
-            // Private per-user channel: new_call doorbells + this device's
-            // Presence, keyed by device id.
-            const channelName = `user:${this.user.id}`;
+            // Private per-device channel: only this device's new_call doorbells.
+            // No Presence: the dashboard reads online from the device row.
+            const channelName = `user:${this.user.id}:device:${this.deviceId}`;
             console.debug(`[DEBUG] Creating channel: ${channelName}`);
             this.realtimeHealth.newChannel();
             this.channel = this.client.channel(channelName, {
-                config: {
-                    private: true,
-                    // Non-null: the guard above rejects when !deviceId.
-                    presence: { key: this.deviceId, enabled: true }
-                }
+                config: { private: true }
             })
                 .on<BroadcastDoorbell>(
                     'broadcast',
@@ -1072,11 +988,9 @@ export class RemoteChannel {
                         this.lastHeartbeatOkAt = joinedAt; // a fresh join is proof of life too
                         console.log(`✅ Channel subscribed${recovered > 0 ? ` (recovered after ${recovered} attempt${recovered === 1 ? '' : 's'})` : ''}`);
                         // A joined channel receives doorbells; readiness only
-                        // waits for the device row to say so. Presence runs
-                        // beside it and never decides readiness.
+                        // waits for the device row to say so.
                         this.readinessInFlight = null;
                         this.channelReady = false;
-                        this.presenceTracked = false;
                         this.markChannelReady()
                             .catch(() => false)
                             .then((ready) => ready
@@ -1084,14 +998,12 @@ export class RemoteChannel {
                                 : reject(new ChannelUnreachableError(
                                     'channel joined but the device row could not be updated, so no command can be delivered'
                                 )));
-                        this.trackPresence(recovered).catch(() => { /* logged inside */ });
                     } else if (status === 'CHANNEL_ERROR') {
                         this.realtimeHealth.record('join_errors');
                         // CHANNEL_ERROR is the only status carrying a real error message.
                         console.error(`❌ Channel error: ${err?.message || 'unknown'} — ${this.connState()}`);
                         this.joinedAt = null;
                         this.channelReady = false;
-                        this.presenceTracked = false;
                         this.syncReachabilityStatus();
                         // Fires on ordinary network faults too — filter on the
                         // error text to isolate an 008 misconfiguration.
@@ -1353,14 +1265,11 @@ export class RemoteChannel {
                 this.consecutiveUnreadyJoins = 0;
             }
 
-            // The channel is up, so SUBSCRIBED won't fire again: retry what the
-            // join left undone, each on its own cooldown.
+            // The channel is up, so SUBSCRIBED won't fire again: retry the
+            // readiness write the join left undone, on its cooldown.
             if (!this.channelReady && performance.now() >= this.nextReadinessAttemptAt) {
                 console.debug('[DEBUG] Channel joined but the device row is not ready — retrying');
                 this.markChannelReady().catch(() => { /* logged inside */ });
-            }
-            if (!this.presenceTracked && this.deviceId) {
-                this.trackPresence(0).catch(() => { /* logged inside */ });
             }
             return;
         }
@@ -1652,8 +1561,7 @@ export class RemoteChannel {
      * joined, the join's status write landed, and the local executor answers.
      * The server needs the first two before it will dispatch, and a healthy
      * channel on a device whose executor is dead is the false-online state
-     * issue #4 was opened for. Presence is not part of it. Gates the heartbeat
-     * and `status`.
+     * issue #4 was opened for. Gates the heartbeat and `status`.
      */
     private isReachable(): boolean {
         return this.channel?.state === 'joined'
@@ -1942,24 +1850,12 @@ export class RemoteChannel {
         // Let shutdown continue while the MQTT queue finishes its current operation.
         void this.updateMqttTransport(false);
         // Budget against device.ts's 5s force-exit, worst case:
-        //   250 drain + 2x300 leave + 500 session + 3000 spawnSync = 4350ms.
-        // In practice only the untrack bound binds — removeChannel/unsubscribe
-        // set state='leaving' first, so their leave push resolves inline.
+        //   250 drain + 300 leave + 500 session + 3000 spawnSync = 4050ms.
         const LEAVE_BOUND_MS = 300;
         // Drain queued status writes, the heartbeat's included; the gate above
         // stops any new one.
         await Promise.race([this.statusWriteChain, this.sleep(250)]);
         if (this.channel) {
-            // Leave presence on the graceful path (socket close covers the abrupt
-            // one). Bounded: a half-open socket still reports 'joined', so the
-            // push just buffers and would settle via realtime-js's 10s timeout.
-            try {
-                await Promise.race([
-                    this.channel.untrack(),
-                    this.sleep(LEAVE_BOUND_MS),
-                ]);
-                console.debug('[DEBUG] Presence untrack attempted (bounded)');
-            } catch { /* best effort */ }
             // Bounded as insurance; unsubscribe() resolves inline in practice.
             await Promise.race([this.channel.unsubscribe(), this.sleep(LEAVE_BOUND_MS)]);
             this.channel = null;

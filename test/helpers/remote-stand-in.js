@@ -31,8 +31,9 @@ import { WebSocketServer } from 'ws';
  * - Realtime: the websocket is refused. The device then reports itself
  *   registered but not reachable, which is enough for the session under test.
  *   With `channel`, the websocket opens and every channel message (the join,
- *   presence, a new access token) is acknowledged, so the device becomes
- *   reachable and claims the pending rows in `calls`.
+ *   a new access token) is acknowledged and kept in `channelMessages`, so the
+ *   device becomes reachable and claims the pending rows in `calls`. ring()
+ *   sends a broadcast to the sockets that joined its topic, as Realtime does.
  *
  * For `remote --report`, which only probes these services and uploads a zip,
  * options that are all off by default:
@@ -111,6 +112,28 @@ export async function startRemoteStandIn({
     uploads: [],
     /** Phoenix heartbeats answered on the realtime websocket */
     heartbeatsAnswered: 0,
+    /** Every channel message the device sent: { topic, event, payload } */
+    channelMessages: [],
+    /** The body of every write to the mcp_devices row */
+    deviceWrites: [],
+
+    /**
+     * Sends broadcast `event` with `payload` on `topic` (without the
+     * "realtime:" prefix) to every socket joined to it; returns how many.
+     */
+    ring(topic, event, payload) {
+      let sent = 0;
+      for (const ws of sockets?.clients ?? []) {
+        const wire = `realtime:${topic}`;
+        if (!ws.joined?.has(wire)) continue;
+        const message = { type: 'broadcast', event, payload };
+        ws.send(JSON.stringify(ws.arrayFrames
+          ? [null, null, wire, 'broadcast', message]
+          : { topic: wire, event: 'broadcast', payload: message, ref: null }));
+        sent++;
+      }
+      return sent;
+    },
 
     /**
      * A session as a completed device authorization hands it over.
@@ -331,6 +354,7 @@ export async function startRemoteStandIn({
         return [200, [{ id: deviceId, device_name: 'stand-in-host' }]];
       }
       if (table === 'mcp_devices' && request.method === 'PATCH') {
+        standIn.deviceWrites.push(JSON.parse(body || '{}'));
         const representation = /return=representation/.test(request.headers.prefer || '');
         return representation ? [200, [{ id: deviceId, device_name: 'stand-in-host' }]] : [204, null];
       }
@@ -388,6 +412,7 @@ export async function startRemoteStandIn({
       return;
     }
     sockets.handleUpgrade(request, socket, head, (ws) => {
+      ws.joined = new Set();
       ws.on('message', (data) => {
         let message;
         try { message = JSON.parse(String(data)); } catch { return; }
@@ -395,15 +420,21 @@ export async function startRemoteStandIn({
         if (arrayMessage) {
           // Realtime v2 text frames are [join_ref, ref, topic, event, payload]; v1 uses objects.
           // https://supabase.com/docs/guides/realtime/protocol
-          const [join_ref, ref, topic, event] = message;
-          message = { join_ref, ref, topic, event };
+          const [join_ref, ref, topic, event, payload] = message;
+          message = { join_ref, ref, topic, event, payload };
+        }
+        ws.arrayFrames = arrayMessage;
+        if (message.topic !== 'phoenix') {
+          standIn.channelMessages.push({ topic: message.topic, event: message.event, payload: message.payload });
+          if (message.event === 'phx_join') ws.joined.add(message.topic);
+          if (message.event === 'phx_leave') ws.joined.delete(message.topic);
         }
         let reply;
         if (message.topic === 'phoenix' && message.event === 'heartbeat') {
           standIn.heartbeatsAnswered++;
           reply = { topic: 'phoenix', event: 'phx_reply', payload: { status: 'ok', response: {} }, ref: message.ref };
         } else if (channel && message.ref) {
-          // A join, a presence track, a new access token: accepted, as the realtime server answers them
+          // A join, a new access token: accepted, as the realtime server answers them
           reply = { topic: message.topic, event: 'phx_reply', payload: { status: 'ok', response: {} }, ref: message.ref, join_ref: message.join_ref };
         }
         if (reply) {

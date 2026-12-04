@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Remote transport tests (Broadcast/Presence).
+ * Remote transport tests (Broadcast).
  *
  * Sections:
  *   1. Exactly-once execution under dual delivery
@@ -9,7 +9,7 @@
  *   3. Result write ordering
  *   4. Heartbeat cadence
  *   5. Reachability and status writes
- *   6. Presence and readiness writes
+ *   6. Readiness writes
  *   7. Shutdown
  *
  * Run: npm run build && node test/test-remote-transport.js
@@ -489,11 +489,10 @@ await test('heartbeat stays silent when joined but the row was never marked read
   assert(client.writes.length === 0, 'no readiness write landed = not ready = no heartbeat');
 });
 
-await test('heartbeat writes when the channel is joined and ready, with or without presence', async () => {
+await test('heartbeat writes when the channel is joined and ready', async () => {
   const { rc, client } = makeRemoteChannel();
   rc.channel = makeChannelState('joined');
   rc.channelReady = true;
-  rc.presenceTracked = false; // Presence only feeds the dashboard
   await rc.updateHeartbeat();
   assert(client.writes.length === 1, 'joined + ready = reachable');
 });
@@ -556,18 +555,8 @@ await test("a heartbeat still in flight cannot land after a drop's 'offline'", a
   );
 });
 
-// --- 6. Presence and readiness writes ----------------------------------------
-// Server dispatch reads only the row's status; Presence only feeds the
-// dashboard, so a Presence failure never writes the row.
-
-await test('a Presence failure never writes the device row', async () => {
-  const { rc, client } = makeRemoteChannel();
-  rc.channel = { state: 'joined', track: async () => 'timed out' };
-
-  await rc.trackPresence(0);
-
-  assert(client.writes.length === 0, `Presence must not write the row at all: ${JSON.stringify(client.writes)}`);
-});
+// --- 6. Readiness writes -----------------------------------------------------
+// Server dispatch reads only the row's status.
 
 /** Resolves true once `promise` settles, false if it hasn't within `ms` */
 const settlesWithin = (promise, ms) => {

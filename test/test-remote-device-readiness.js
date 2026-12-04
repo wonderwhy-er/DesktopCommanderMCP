@@ -209,7 +209,7 @@ console.log([
 ].join('\n'));
 
 await test('a dead local executor is not advertised online, however healthy the channel', async () => {
-    // Joined channel with tracked presence: only the executor can keep the device offline.
+    // Joined, ready channel: only the executor can keep the device offline.
     const { device, client } = makeDevice();
     // The restart failed, so the device cannot execute anything.
     device.desktop = { ready: false };

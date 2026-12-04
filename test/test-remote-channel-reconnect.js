@@ -68,24 +68,6 @@ class FakeChannel {
     });
     return this;
   }
-  // Presence (added with the Broadcast/Presence transport): the device track()s
-  // itself on SUBSCRIBED and untrack()s on a graceful unsubscribe. realtime-js
-  // RESOLVES these with a status string ('ok' | 'error' | 'timed out') rather
-  // than rejecting, so the fakes mirror that contract.
-  track() {
-    this.client.trackCalls = (this.client.trackCalls ?? 0) + 1;
-    // `client.trackResult` models a Presence incident ('timed out'); default ok.
-    const result = this.client.trackResult ?? 'ok';
-    this.tracked = result === 'ok';
-    // Optional hook: what realtime-js does to the channel while track() is in
-    // flight (e.g. the 2026-10-13 incident errored the channel right after).
-    this.client.onTrack?.(this);
-    return Promise.resolve(result);
-  }
-  untrack() {
-    this.tracked = false;
-    return Promise.resolve('ok');
-  }
   unsubscribe() {
     this.state = 'leaving';
     return Promise.resolve({ error: null });
@@ -493,7 +475,7 @@ async function withSimulatedClock(fn) {
 }
 
 /** Replay a realtime-js status callback on the SAME channel object, the way
- * its internal rejoinTimer does, and let the async Presence work settle. */
+ * its internal rejoinTimer does, and let the async status work settle. */
 async function sdkStatus(ch, status, err) {
   ch.state = status === 'SUBSCRIBED' ? 'joined' : 'errored';
   ch.subscribeCb(status, err);
@@ -890,38 +872,6 @@ async function main() {
     assert.ok(rc.reconnectDelayMs(1, () => 1) <= 1_500, 'after recovery a blip retries fast again');
   });
 
-  // Scenario 3: a Presence failure must not cost a healthy broadcast channel.
-  await test('a joined channel is not recreated because Presence fails', async () => {
-    const { rc, client } = makeRemoteChannel();
-    client.trackResult = 'timed out';
-    await withQuietLogs(() => withSimulatedClock(async ({ advance, now }) => {
-      await rc.createChannel();
-      // Recreate path: the old channel errored, recreate joins a NEW channel
-      // while Presence still fails; the joined channel must stay.
-      rc.channel.state = 'errored';
-      await rc.recreateChannel();
-      const joined = rc.channel;
-      assert.strictEqual(joined.state, 'joined', 'recreate must still produce a joined channel');
-      const rebuildsAfterRecreate = client.realtime.rebuilds;
-
-      // SDK re-delivers SUBSCRIBED while Presence is still failing.
-      await sdkStatus(joined, 'SUBSCRIBED');
-
-      for (let i = 0; i < 30; i++) { // 5 minutes of health ticks
-        advance(10_000);
-        rc.lastHeartbeatOkAt = now();
-        rc.checkConnectionHealth();
-        await flush();
-        await flush();
-      }
-      assert.strictEqual(rc.channel, joined, 'joined channel must be kept');
-      assert.strictEqual(joined.state, 'joined');
-      assert.strictEqual(client.channels.length, 1, 'no extra channels created');
-      assert.strictEqual(client.realtime.rebuilds, rebuildsAfterRecreate, 'no forced socket rebuild');
-      assert.strictEqual(rc.reconnectAttempt, 0, 'no watchdog recreate attempts');
-    }));
-  });
-
   // Scenario 4: the original half-open recovery still works with a large
   // incident budget, and its delay stays bounded.
   await test('half-open socket is still force-recreated after an incident built up the budget', async () => {
@@ -950,7 +900,7 @@ async function main() {
     const delays = [];
     await withQuietLogs(() => withSimulatedClock(async ({ advance }) => {
       await rc.createChannel();
-      assert.strictEqual(rc.channelReady && rc.presenceTracked, true, 'precondition: ready and published');
+      assert.strictEqual(rc.channelReady, true, 'precondition: ready');
       const ch = rc.channel;
       for (let i = 0; i < 5; i++) {
         await sdkStatus(ch, 'CHANNEL_ERROR', { message: 'network blip' });
@@ -958,11 +908,10 @@ async function main() {
         delays.push(d);
         advance(d);
         await sdkStatus(ch, 'SUBSCRIBED');
-        assert.strictEqual(rc.presenceTracked, true, `blip ${i + 1}: Presence must republish immediately`);
+        assert.strictEqual(rc.channelReady, true, `blip ${i + 1}: the device must be ready again`);
       }
     }));
     assert.ok(delays.every((d) => d <= 1_500), `every blip should retry in the ~1s tier: ${JSON.stringify(delays)}`);
-    assert.strictEqual(client.trackCalls, 6, 'one Presence publish per join when healthy');
   });
 
   console.log(
