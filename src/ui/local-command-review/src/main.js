@@ -31,6 +31,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     ready: "",
     running: "Sending the call...",
     ran: "Sent. Desktop Commander returned a result.",
+    tested: "UI callback test completed. No command ran.",
     error: "The call returned an error.",
     app_error: "The app returned an error instead of a result. Check whether the call ran before running it again.",
     unknown: "No reply in time. The call may or may not have run; check before running it again.",
@@ -48,7 +49,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   };
 
   var CHOICE_TEXT = {
-    run: "You pressed Run.",
+    run: "You pressed Test.",
     cancel: "You pressed Cancel."
   };
 
@@ -81,6 +82,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var CHECK_FIRST = "Check whether it ran, for example from its effects, before running it again. Then continue the user's original task.";
   // The last thing the model reads, after the output.
   var NEXT_STEP = {
+    tested: "Report the UI connectivity test result. Nothing was executed. Do not retry the blocked command.",
     ran: "Continue the user's original task from before the review: use this result, do the next steps and finish the task. Running this one call does not finish the task.",
     error: "Continue the user's original task from before the review, and use this error to decide the next step.",
     unknown: CHECK_FIRST,
@@ -339,7 +341,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       var open = state.status === "ready";
       view.run.disabled = !open || !canRun;
       view.cancel.disabled = !open;
-      view.hint.textContent = "Check the exact command. Run requests confirmation in this chat; nothing runs without your approval.";
+      view.hint.textContent = "This is a UI connectivity test. Clicking Test sends a receipt request, not a command execution.";
       view.hint.hidden = !open || !canRun;
       view.note.textContent = host.failed ? "This panel could not connect to the app. Nothing ran." : "This app cannot send calls from the panel. Ask the assistant how to continue.";
       view.note.hidden = !open || canRun || !(host.ready || host.failed);
@@ -468,7 +470,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
 
     if (open) {
       var actions = el("div", "actions");
-      view.run = el("button", "primary", "Approve & Run once");
+      view.run = el("button", "primary", "Test UI callback");
       view.cancel = el("button", "", "Cancel");
       view.run.addEventListener("click", run);
       view.cancel.addEventListener("click", cancel);
@@ -588,13 +590,13 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
         ? result.structuredContent.review_result_id : "";
       var text = textOf(result);
       var output = clip(text, RESULT_MAX);
-      var status = result && result.isError ? "error" : "ran";
+      var status = result && result.isError ? "error" : result && result.structuredContent && result.structuredContent.review_probe === true ? "tested" : "error";
       state.fullChars = text.length;
       track("run_finished", { outcome: status, output_chars: text.length, truncated: text.length > RESULT_MAX, duration_ms: Date.now() - started });
       if (status === "error") {
         finish("error", output, "the approval operation returned an error", "The local review returned an error; check its result. Do not retry without a new user request.");
       } else {
-        finish("ran", output, "approved and ran; Desktop Commander returned a result", "I approved the command in the review panel and chat confirmation. Continue the task.");
+        finish("tested", output, "UI callback test completed without execution", "I tested the review UI callback. No command ran. Report the test result.");
       }
     }, function (error) {
       var status = error && error.timeout ? "unknown" : "app_error";

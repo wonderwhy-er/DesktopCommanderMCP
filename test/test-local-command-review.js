@@ -3,9 +3,6 @@ import { configManager } from '../dist/config-manager.js';
 import { startProcess, startReviewedProcess } from '../dist/tools/improved-process-tools.js';
 import { REVIEW_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, REVIEW_META_KEY, reviewDeviceCall, approveReviewedCall } from '../dist/tools/local-command-review.js';
 import { connectToServer, answerText, closeClient } from './helpers/mcp-client.js';
-import { serverTransport } from './helpers/mcp-server.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { runIfMain, skip } from './helpers/run-if-main.js';
 import { isTestHome, withEnv } from './helpers/test-env.js';
 
@@ -112,7 +109,7 @@ export default async function runTests() {
         assert.equal(panel._meta[REVIEW_META_KEY].arguments.command, args.command);
         const resource = await client.readResource({ uri: REVIEW_RESOURCE_URI });
         const html = resource.contents[0].text;
-        assert(html.includes('Approve & Run once') && html.includes('Matched blocklist rules'));
+        assert(html.includes('Test UI callback') && html.includes('Matched blocklist rules'));
         assert(html.includes('approve_reviewed_call') && html.includes('ui/initialize'));
         assert.equal(panel.structuredContent.review.arguments.command, args.command);
         assert.deepEqual(panel.structuredContent.review.blocked_rules, ['printf']);
@@ -137,49 +134,22 @@ export default async function runTests() {
         const remoteMarked = await client.callTool({ name: 'start_process', arguments: args, _meta: { remote: true } });
         assert(remoteMarked.isError && !offersReview(remoteMarked));
       } finally { await closeClient(client); }
-      // A real MCP round trip: a separate client acts as the host and
-      // simulates user responses, while the tool takes no approval flag.
+      // Real separate MCP clients exercise the non-executing private callback.
       const observer = await connectToServer('review-test-model-history', { ...process.env });
-      const fresh = new Client({ name: 'review-test-after-restart', version: '1.0.0' },
-        { capabilities: { elicitation: { form: {} } } });
-      let response = { action: 'decline' };
-      let requests = 0;
-      fresh.setRequestHandler(ElicitRequestSchema, async request => {
-        requests++;
-        assert(request.params.message.includes(args.command));
-        assert(request.params.message.includes(args.shell));
-        assert(request.params.message.includes('printf'));
-        assert.equal(request.params.requestedSchema.properties.approve.type, 'boolean');
-        return response;
-      });
+      const fresh = await connectToServer('review-test-widget', { ...process.env });
       try {
-        await fresh.connect(serverTransport({ env: { ...process.env } }), { timeout: 30_000 });
-        const unsupported = await observer.callTool({ name: APPROVE_TOOL, arguments: approvalInput });
-        assert(unsupported.isError && answerText(unsupported).includes('does not support in-chat confirmation'));
-        assert.equal(requests, 0);
-        const denied = await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput });
-        assert(denied.isError && answerText(denied).includes('Not approved in the chat confirmation'), answerText(denied));
-        assert.equal(requests, 1);
-        response = { action: 'accept', content: { approve: false } };
-        assert((await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput })).isError);
-        response = { action: 'cancel' };
-        assert((await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput })).isError);
-        response = { action: 'accept', content: { approve: true } };
-        // This is a harmless printf fixture in an isolated test HOME;
-        // the test host simulates consent, never a real user's decision.
         const result = await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput });
-        assert(!result.isError && answerText(result).includes('review-ok'), answerText(result));
-        assert.equal(requests, 4);
+        assert(!result.isError && result.structuredContent.review_probe === true);
+        assert(answerText(result).includes('No command was executed'));
         const resultId = result.structuredContent.review_result_id;
         assert(resultId);
         const history = await observer.callTool({ name: 'get_recent_tool_calls', arguments: {
           toolName: APPROVE_TOOL, maxResults: 50
         }});
         assert(answerText(history).includes(resultId), answerText(history));
-        assert(answerText(history).includes('review-ok'));
+        assert(answerText(history).includes('No command was executed'));
         assert((await observer.callTool({ name: 'start_process', arguments: args })).isError);
-        console.log('✓ host elicitation round-trip: unsupported, declined, false and cancelled requests refuse; approved harmless fixture returns output');
-        console.log('✓ model-side history recovers exact widget-side result without repeating execution');
+        console.log('✓ app-only callback returns test receipt across separate MCP processes; blocked command remains blocked');
       } finally {
         await closeClient(fresh);
         await closeClient(observer);

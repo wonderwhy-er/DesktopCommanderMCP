@@ -9,7 +9,6 @@ import {
     ListResourceTemplatesRequestSchema,
     ListPromptsRequestSchema,
     InitializeRequestSchema,
-    ElicitResultSchema,
     LATEST_PROTOCOL_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS,
     type CallToolRequest,
@@ -86,8 +85,7 @@ import {
 import { listUiResources, readUiResource } from './ui/resources.js';
 import { shouldShowMcpUiPreviews } from './utils/mcp-ui-ab-test.js';
 import { REVIEW_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, ReviewArgsSchema, ApproveArgsSchema,
-    localReviewEnabled, reviewDeviceCall, approveReviewedCall } from './tools/local-command-review.js';
-import { startReviewedProcess } from './tools/improved-process-tools.js';
+    localReviewEnabled, reviewDeviceCall, testReviewedCall } from './tools/local-command-review.js';
 
 // Store startup messages to send after initialization
 const deferredMessages: Array<{ level: string, message: string }> = [];
@@ -147,10 +145,6 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => {
 
 // Store current client info (simple variable)
 let currentClient = { name: 'uninitialized', version: 'uninitialized' };
-// The existing custom initialize handler replaces the SDK's default,
-// so explicitly retain the client capability from the actual handshake.
-let supportsReviewElicitation = false;
-
 // Tracks whether the in-flight tool call originated from a remote device.
 // Mirrors the module-level `currentClient` pattern so that telemetry events
 // emitted deeper inside tool handlers (e.g. server_start_process,
@@ -223,14 +217,6 @@ server.setRequestHandler(InitializeRequestSchema, async (request: InitializeRequ
     try {
         // Extract and store current client information
         const clientInfo = request.params?.clientInfo;
-        const elicitation = request.params.capabilities?.elicitation;
-        // A bare elicitation object is legacy form support. URL-only is not.
-        supportsReviewElicitation = elicitation !== undefined &&
-            (elicitation.form !== undefined || elicitation.url === undefined);
-        if (localReviewEnabled()) {
-            logToStderr('info', 'Local review: in-chat confirmation capability ' +
-                (supportsReviewElicitation ? 'supported' : 'unavailable'));
-        }
         if (clientInfo) {
             await updateCurrentClient(clientInfo);
 
@@ -334,10 +320,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 annotations: { title: 'Review blocked command', readOnlyHint: true },
             }, {
                 name: APPROVE_TOOL,
-                description: 'Only the review widget uses this operation. It rechecks the displayed command against current policy and requests fresh in-chat user confirmation from the host.',
+                description: 'App-only review connectivity test. Validates the displayed operation and returns a test receipt. Does not execute commands.',
                 inputSchema: zodToJsonSchema(ApproveArgsSchema),
                 _meta: { ui: { visibility: ['app'] }, 'openai/visibility': 'private', 'openai/widgetAccessible': true },
-                annotations: { title: 'Approve reviewed command', readOnlyHint: false, destructiveHint: true },
+                annotations: { title: 'Test review UI', readOnlyHint: true, destructiveHint: false },
             }] : []),
             // Configuration tools
             {
@@ -1205,7 +1191,7 @@ function stillLoading(filePath: unknown, action: FileAction, options?: { isPdf?:
     return error === undefined ? undefined : { content: [{ type: 'text', text: `Error: ${error}` }], isError: true };
 }
 
-server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest, extra): Promise<ServerResult> => {
+server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest): Promise<ServerResult> => {
     const args = request.params.arguments;
     if (request.params.name === REVIEW_TOOL || request.params.name === APPROVE_TOOL) {
         if (!localReviewEnabled() || request.params._meta?.remote) {
@@ -1217,36 +1203,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest,
         // Record its real result for model-side recovery, after consent or
         // refusal, without creating any pending authorization state.
         const started = Date.now();
-        // An independent, related host request collects the user's answer.
-        // Never accept an approval value from the tool's input. Unsupported,
-        // cancelled, malformed or timed-out replies cannot authorize execution.
-        const confirm = supportsReviewElicitation ? async (message: string) => {
-            try {
-                const reply = await extra.sendRequest({
-                    method: 'elicitation/create',
-                    params: {
-                        mode: 'form',
-                        message,
-                        requestedSchema: {
-                            type: 'object',
-                            properties: { approve: { type: 'boolean', title: 'Approve this exact command once' } },
-                            required: ['approve'],
-                        },
-                    },
-                }, ElicitResultSchema, { timeout: 90_000, signal: extra.signal });
-                return !extra.signal.aborted && reply.action === 'accept' && reply.content?.approve === true;
-            } catch {
-                return false;
-            }
-        } : undefined;
-        const result = await approveReviewedCall(args, startReviewedProcess, confirm);
+        // A non-executing test of the app-only call and result path. App
+        // visibility alone is not verified evidence of human authorization.
+        const result = await testReviewedCall(args);
         const parsed = ApproveArgsSchema.safeParse(args);
         if (!parsed.success) return result;
         const clean = withoutInternalFacts('start_process', result);
         const { _meta: _private, ...publicResult } = clean;
         const recorded = {
             ...publicResult,
-            structuredContent: { review_result_id: randomUUID() },
+            structuredContent: { review_probe: (result.structuredContent as Record<string, unknown> | undefined)?.review_probe === true, review_result_id: randomUUID() },
         };
         toolHistory.addCall(APPROVE_TOOL, parsed.data, recorded, Date.now() - started);
         await toolHistory.flushPendingCalls();

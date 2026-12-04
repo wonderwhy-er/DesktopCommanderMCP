@@ -11,8 +11,7 @@ Set DC_LOCAL_COMMAND_REVIEW=1 at server startup. Use the existing isolated
 Claude Desktop dc-review-dev configuration, where printf is blocked.
 Restart Claude after rebuilding and ask it to call start_process with
 command "printf review-ok", shell /bin/bash, timeout_ms 1000, and open the
-review if blocked. Click Approve & Run once, then accept the confirmation form inside the MCP client (if supported). Expect review-ok. A normal call must still be blocked.
-Cancel either stage to test refusal.
+review if blocked. Click Test UI callback. Expect an explicit test receipt. No blocked command is executed. A normal call must still be blocked.
 
 ## Stateless flow
 
@@ -24,9 +23,9 @@ Cancel either stage to test refusal.
   arguments and rule list. It does not take an approval boolean or an
   identifier for a pending operation. The server independently checks
   current policy and refuses changed rule matches or parser failures.
-- Each invocation requires fresh host-mediated in-chat confirmation of the exact
-  operation, then an unchanged-policy recheck and existing execution.
-  No persistent blocklist edit. Host and OS restrictions still apply.
+- The experimental app-only callback returns a connectivity receipt, not
+  execution or authorization. The existing internal consent-gated path is
+  not exposed as an executing MCP callback.
 - No pending review map, durable storage, TTL, approval token, or service.
   The presentation identifier is only for widget state/analytics.
   A review can be opened in one process and approved in another. No
@@ -38,9 +37,10 @@ Cancel either stage to test refusal.
   cannot enforce exactly-once use of a panel across reloads, but every
   execution requires a fresh in-chat approval, including repeated calls.
 - App-only visibility is a host convention, not independently verified
-  proof of a human click. The server requests form-mode MCP elicitation on the current tool call. Unsupported clients, refusals, cancellation, timeouts, and malformed responses cannot authorize execution. This relies on a trusted host presenting the form to the human, rather than an agent-supplied argument. There is no device-side popup.
-- Only bounded printable ASCII commands, shells and rules are eligible,
-  to keep the confirmation readable. The in-chat confirmation request times out if unanswered. Remote child servers remain excluded.
+  proof of a human click. No extra confirmation protocol or device popup
+  is used. Actual one-time exception execution is not enabled by this test.
+- Only bounded printable ASCII commands, shells and rules are eligible.
+  Remote child servers remain excluded.
 
 ## Result recovery
 
@@ -59,5 +59,4 @@ Never rerun the operation just to recover a missing result.
 npm run build
 node test/run-all-tests.js --no-build test-local-command-review.js test-command-check-answers.js test-command-check-unreadable.js test-command-check-nesting.js test-default-shell-consistency.js
 
-Tests use isolated configuration and harmless commands, simulate host confirmation in isolated unit and MCP integration tests, and exercise two MCP clients in separate
-processes. Actual Claude chat approval and host enforcement must still be tested by the user.
+Tests use isolated configuration, exercise the existing internal consent gate, and verify a non-executing callback and result recovery across two MCP processes. Claude host enforcement remains unverified.

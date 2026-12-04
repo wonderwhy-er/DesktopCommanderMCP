@@ -8,7 +8,7 @@ import type { ServerResult } from '../types.js';
 
 export const REVIEW_TOOL = 'review_device_call';
 export const APPROVE_TOOL = 'approve_reviewed_call';
-export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v4';
+export const REVIEW_RESOURCE_URI = 'ui://desktop-commander/local-command-review-v5';
 export const REVIEW_META_KEY = 'desktop-commander/call';
 // The widget carries the exact command and resolved shell, not a credential.
 const ReviewCommandArgsSchema = StartProcessArgsSchema.omit({ origin: true })
@@ -91,9 +91,9 @@ export async function reviewDeviceCall(input: unknown): Promise<ServerResult> {
   const display = { id: randomUUID(), name: 'start_process',
     arguments: review.args, blocked_rules: review.rules };
   return {
-    content: [{ type: 'text', text: 'The review panel shows the exact blocked command and matched rules. Nothing ran. Wait for the user to decide; do not retry the command.' }],
+    content: [{ type: 'text', text: 'The review panel shows the exact blocked command and matched rules. This experimental build tests the UI callback only; it cannot execute a blocked command. Do not retry the command.' }],
     structuredContent: { tool_name: 'start_process', status: 'awaiting_user',
-      device_id: null, after_client_error: false, review: display },
+      device_id: null, after_client_error: false, review_test_only: true, review: display },
     _meta: { [REVIEW_META_KEY]: display }
   };
 }
@@ -142,4 +142,22 @@ export async function approveReviewedCall(
   } catch {
     return refusal('The local review could not complete. Check the command state before retrying.');
   }
+}
+
+/** Test the private widget callback without turning visibility metadata into
+ * authority to execute a blocked operation. No subprocess, policy mutation,
+ * approval grant or pending review is created.
+ */
+export async function testReviewedCall(input: unknown): Promise<ServerResult> {
+  const parsed = ApproveArgsSchema.safeParse(input);
+  if (!localReviewEnabled() || !parsed.success) return refusal('Invalid or unavailable review UI test. Nothing ran.');
+  const review = await inspectReview(parsed.data.arguments);
+  if (!review) return refusal('Command is not eligible for review under the current policy. Nothing ran.');
+  if (JSON.stringify(review.rules) !== JSON.stringify(parsed.data.blocked_rules)) {
+    return refusal('Matched blocklist rules changed. Open a fresh review. Nothing ran.');
+  }
+  return {
+    content: [{ type: 'text', text: 'UI-only callback reached Desktop Commander. Test receipt recorded. No command was executed; the blocklist is unchanged.' }],
+    structuredContent: { review_probe: true },
+  };
 }
