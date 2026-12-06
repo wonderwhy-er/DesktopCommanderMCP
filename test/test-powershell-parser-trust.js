@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { before, describe, test } from 'node:test';
@@ -107,6 +108,67 @@ async function withLaunchAuthority(runBehavior) {
   });
 }
 
+async function withWindowsAppExecutionAlias(runBehavior, { symbolicLink = true } = {}) {
+  await withParserFixture(async (dir) => {
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    const executable = path.join(bin, 'pwsh.EXE');
+    fs.writeFileSync(executable, 'Windows app execution alias fixture, never executed');
+    const saved = {
+      platform: Object.getOwnPropertyDescriptor(process, 'platform'),
+      osPlatform: os.platform,
+      statSync: fs.statSync,
+      lstatSync: fs.lstatSync,
+      realpathSync: fs.realpathSync,
+    };
+    const launches = [];
+
+    try {
+      Object.defineProperty(process, 'platform', { ...saved.platform, value: 'win32' });
+      os.platform = () => 'win32';
+      fs.statSync = (filePath, ...args) => {
+        if (path.resolve(String(filePath)) === executable) {
+          throw Object.assign(new Error('fixture alias stat denied'), { code: 'EACCES' });
+        }
+        return saved.statSync.call(fs, filePath, ...args);
+      };
+      fs.lstatSync = (filePath, ...args) => {
+        if (path.resolve(String(filePath)) === executable) {
+          return { isSymbolicLink: () => symbolicLink };
+        }
+        return saved.lstatSync.call(fs, filePath, ...args);
+      };
+      fs.realpathSync = (filePath, ...args) => {
+        if (path.resolve(String(filePath)) === executable) {
+          throw Object.assign(new Error('fixture alias realpath denied'), { code: 'EACCES' });
+        }
+        return saved.realpathSync.call(fs, filePath, ...args);
+      };
+
+      await withEnv({ PATH: bin }, async () => {
+        await withMockedSpawn({
+          spawn: (program, args, options) => {
+            launches.push({ program, args, cwd: options.cwd });
+            throw new Error('app execution alias parser spawn intercepted');
+          },
+          runBehavior: async () => {
+            const reader = await import(
+              `../dist/utils/powershell-commands.js?app-alias-fixture=${++launchFixtureSequence}`
+            );
+            await runBehavior({ reader, executable, launches });
+          },
+        });
+      });
+    } finally {
+      fs.statSync = saved.statSync;
+      fs.lstatSync = saved.lstatSync;
+      fs.realpathSync = saved.realpathSync;
+      os.platform = saved.osPlatform;
+      Object.defineProperty(process, 'platform', saved.platform);
+    }
+  });
+}
+
 async function expectApprovedParser({ reader, requested, executable, launches }) {
   const previousLaunches = launches.length;
   await assert.rejects(async () => reader.readPowerShellCommands(command, requested), /spawn intercepted/);
@@ -129,6 +191,25 @@ function createAlias({ directory, program }) {
 
 describe('PowerShell parser trust', { concurrency: false }, () => {
   before(() => assert.ok(isTestHome(), 'Use test/run-all-tests.js for an isolated home'));
+
+  test('a Windows app execution alias remains a trusted parser when realpathSync returns EACCES', async () => {
+    await withWindowsAppExecutionAlias(async ({ reader, executable, launches }) => {
+      await assert.rejects(async () => reader.readPowerShellCommands(command, 'pwsh'), /spawn intercepted/);
+      assert.equal(launches.length, 1, 'The launch-PATH alias is approved as the parser');
+      assert.equal(path.resolve(launches[0].program), executable);
+      assert.ok(launches[0].args.includes('-Login'), 'PowerShell 7 keeps its login helper flags');
+    });
+  });
+
+  test('an EACCES parser candidate is not trusted unless lstat identifies a symbolic link', async () => {
+    await withWindowsAppExecutionAlias(async ({ reader, launches }) => {
+      await assert.rejects(
+        async () => reader.readPowerShellCommands(command, 'pwsh'),
+        /trusted PowerShell parser/i
+      );
+      assert.equal(launches.length, 0, 'An inaccessible ordinary file is never launched as a parser');
+    }, { symbolicLink: false });
+  });
 
   test('a custom executable never starts before start_process refuses it', async (testContext) => {
     if (process.platform === 'win32') {
