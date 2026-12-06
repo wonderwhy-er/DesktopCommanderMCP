@@ -415,18 +415,7 @@ export class PowerShellHelper {
 const helpers = new Map<string, PowerShellHelper>();
 
 function parserIdentity(program: string): string {
-  let identity: string;
-  try {
-    identity = fs.realpathSync(program);
-  } catch (error) {
-    // Windows app execution aliases can be launchable while realpathSync gets EACCES.
-    // Keep the launch-PATH alias identity only when it exists and lstat confirms a symlink.
-    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EACCES') throw error;
-    fs.accessSync(program, fs.constants.F_OK);
-    if (!fs.lstatSync(program).isSymbolicLink()) throw error;
-    // Canonicalize the parent so a junction to the alias's directory keeps the same identity.
-    identity = path.join(fs.realpathSync(path.dirname(program)), path.basename(program));
-  }
+  const identity = fs.realpathSync(program);
   return process.platform === 'win32' ? identity.toLowerCase() : identity;
 }
 

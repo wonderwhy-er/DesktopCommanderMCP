@@ -19,22 +19,10 @@ function isWindows(): boolean {
 function isExecutableFile(filePath: string): boolean {
   try {
     fs.accessSync(filePath, isWindows() ? fs.constants.F_OK : fs.constants.X_OK);
+    return fs.statSync(filePath).isFile();
   } catch {
     // Missing or not executable: this candidate isn't a usable shell, the next one is tried
     return false;
-  }
-
-  try {
-    return fs.statSync(filePath).isFile();
-  } catch (error) {
-    // Windows app execution aliases can be launchable even when statSync gets EACCES.
-    // lstatSync can still identify the alias itself as a symbolic link.
-    if (!isWindows() || (error as NodeJS.ErrnoException).code !== 'EACCES') return false;
-    try {
-      return fs.lstatSync(filePath).isSymbolicLink();
-    } catch {
-      return false;
-    }
   }
 }
 
