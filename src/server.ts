@@ -1,5 +1,6 @@
 import path from 'path';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import {
     CallToolRequestSchema,
     ListToolsRequestSchema,
@@ -183,6 +184,24 @@ function setCurrentRemoteClient(clientInfo: { name?: string; version?: string } 
  */
 function isRemoteClientContext(clientName?: string): boolean {
     return process.env.DC_REMOTE_DEVICE === 'true' || clientName === 'desktop-commander-client';
+}
+
+// The Remote device reads responses through the SDK's default stdio buffer.
+// Leave room for JSON-RPC framing and bounded log notifications. This is a
+// transport safeguard, not an MCP protocol or on-disk file size limit.
+const REMOTE_READ_FILE_RESULT_LIMIT = STDIO_DEFAULT_MAX_BUFFER_SIZE - 512 * 1024;
+
+/** Reject a single oversized read before it can close the Remote stdio bridge. */
+function boundRemoteReadFileResult(result: ServerResult): ServerResult {
+    const bytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
+    if (bytes <= REMOTE_READ_FILE_RESULT_LIMIT) return result;
+    return {
+        isError: true,
+        content: [{
+            type: 'text',
+            text: `read_file response exceeds the safe remote response limit (${bytes} bytes; limit ${REMOTE_READ_FILE_RESULT_LIMIT} bytes). Request fewer text lines or PDF pages using offset/length, or resize the image to a smaller copy before reading it. The original file is unchanged.`,
+        }],
+    };
 }
 
 /**
@@ -1429,6 +1448,12 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         // What the client receives (and the history records): facts kept internal are dropped
         result = withoutInternalFacts(name, result);
 
+        // Bound the single-file path independently of read_multiple_files.
+        // Do this before history and usage accounting so rejected reads are
+        // recorded as tool failures rather than retaining their huge payload.
+        const boundReadFile = name === 'read_file' && isRemoteClientContext(currentClient.name);
+        if (boundReadFile) result = boundRemoteReadFileResult(result);
+
         // Add tool call to history (exclude only get_recent_tool_calls to prevent recursion)
         const duration = Date.now() - startTime;
         isError = !!result.isError;
@@ -1517,6 +1542,12 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
             // Never let the advisory warning break an otherwise-successful call.
         }
 
+        // Dispatcher-added warnings/prompts may grow the original response.
+        // Check the final serialized result before it crosses stdio as well.
+        if (boundReadFile) {
+            result = boundRemoteReadFileResult(result);
+            isError = !!result.isError;
+        }
         return result;
     } catch (error) {
         isError = true;
