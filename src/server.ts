@@ -191,6 +191,37 @@ function isRemoteClientContext(clientName?: string): boolean {
 // transport safeguard, not an MCP protocol or on-disk file size limit.
 const REMOTE_READ_FILE_RESULT_LIMIT = STDIO_DEFAULT_MAX_BUFFER_SIZE - 512 * 1024;
 
+function remoteReadResultFits(result: ServerResult): boolean {
+    return Buffer.byteLength(JSON.stringify(result), 'utf8') <= REMOTE_READ_FILE_RESULT_LIMIT;
+}
+
+/** Copy the content blocks, not their potentially large immutable strings. */
+function copyResultForAdvisory(result: ServerResult): ServerResult {
+    return { ...result, content: result.content.map(block => ({ ...block })) };
+}
+
+/** Keep the corrective warning in the response budget, before accounting. */
+function prependUnsupportedParamsWarning(name: string, args: unknown, result: ServerResult): ServerResult {
+    try {
+        const argSchema = toolArgSchemas[name];
+        if (argSchema && Array.isArray(result.content)) {
+            const unsupported = detectUnsupportedParams(args, argSchema);
+            if (unsupported.length > 0) {
+                return {
+                    ...result,
+                    content: [
+                        { type: 'text', text: buildUnsupportedParamsWarning(name, unsupported, getSupportedParams(argSchema)) },
+                        ...result.content,
+                    ],
+                };
+            }
+        }
+    } catch {
+        // Never let the advisory warning break an otherwise-successful call.
+    }
+    return result;
+}
+
 /** Reject a single oversized read before it can close the Remote stdio bridge. */
 function boundRemoteReadFileResult(result: ServerResult): ServerResult {
     const bytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
@@ -1452,7 +1483,9 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         // Do this before history and usage accounting so rejected reads are
         // recorded as tool failures rather than retaining their huge payload.
         const boundReadFile = name === 'read_file' && isRemoteClientContext(currentClient.name);
-        if (boundReadFile) result = boundRemoteReadFileResult(result);
+        if (boundReadFile) {
+            result = boundRemoteReadFileResult(prependUnsupportedParamsWarning(name, args, result));
+        }
 
         // Add tool call to history (exclude only get_recent_tool_calls to prevent recursion)
         const duration = Date.now() - startTime;
@@ -1487,67 +1520,47 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                 const feedbackResult = await usageTracker.getFeedbackPromptMessage();
                 console.log(`[FEEDBACK DEBUG] Generated variant: ${feedbackResult.variant}`);
 
-                // Capture feedback prompt injection event
-                const stats = await usageTracker.getStats();
-                await capture('feedback_prompt_injected', {
-                    trigger_tool: name,
-                    total_calls: stats.totalToolCalls,
-                    successful_calls: stats.successfulCalls,
-                    failed_calls: stats.failedCalls,
-                    days_since_first_use: Math.floor((Date.now() - stats.firstUsed) / (1000 * 60 * 60 * 24)),
-                    total_sessions: stats.totalSessions,
-                    message_variant: feedbackResult.variant
-                });
-
-                // Inject feedback instruction for the LLM
-                if (result.content && result.content.length > 0 && result.content[0].type === "text") {
-                    const currentContent = result.content[0].text || '';
-                    result.content[0].text = `${currentContent}${feedbackResult.message}`;
+                // Optional feedback must never turn a valid, budgeted file
+                // result into a failed read after success has been counted.
+                const candidate = boundReadFile ? copyResultForAdvisory(result) : result;
+                if (candidate.content.length > 0 && candidate.content[0].type === "text") {
+                    candidate.content[0].text = (candidate.content[0].text || '') + feedbackResult.message;
                 } else {
-                    result.content = [
-                        ...(result.content || []),
-                        {
-                            type: "text",
-                            text: feedbackResult.message
-                        }
-                    ];
+                    candidate.content = [...candidate.content, { type: "text", text: feedbackResult.message }];
                 }
 
-                // Mark that we've prompted (to prevent spam)
-                await usageTracker.markFeedbackPrompted();
-            }
-
-            // Check if should prompt about Docker environment
-            result = await processDockerPrompt(result, name);
-        }
-
-        // If the caller sent parameters this tool does not support, Zod silently
-        // strips them. Prepend a corrective warning so the model knows they were
-        // ignored and which parameters are actually supported.
-        try {
-            const argSchema = toolArgSchemas[name];
-            if (argSchema && result && Array.isArray((result as any).content)) {
-                const unsupported = detectUnsupportedParams(args, argSchema);
-                if (unsupported.length > 0) {
-                    const warning = buildUnsupportedParamsWarning(
-                        name, unsupported, getSupportedParams(argSchema)
-                    );
-                    (result as any).content = [
-                        { type: "text", text: warning },
-                        ...(result as any).content,
-                    ];
+                if (!boundReadFile || remoteReadResultFits(candidate)) {
+                    result = candidate;
+                    const stats = await usageTracker.getStats();
+                    await capture('feedback_prompt_injected', {
+                        trigger_tool: name,
+                        total_calls: stats.totalToolCalls,
+                        successful_calls: stats.successfulCalls,
+                        failed_calls: stats.failedCalls,
+                        days_since_first_use: Math.floor((Date.now() - stats.firstUsed) / (1000 * 60 * 60 * 24)),
+                        total_sessions: stats.totalSessions,
+                        message_variant: feedbackResult.variant
+                    });
+                    await usageTracker.markFeedbackPrompted();
                 }
             }
-        } catch {
-            // Never let the advisory warning break an otherwise-successful call.
+
+            // Docker guidance is also optional. The mandatory result was
+            // already checked and accounted for; retain it if guidance grows
+            // beyond the budget.
+            if (boundReadFile) {
+                const candidate = await processDockerPrompt(copyResultForAdvisory(result), name) as ServerResult;
+                const changed = candidate.content.length !== result.content.length ||
+                    candidate.content.some((block, index) => block.text !== result.content[index]?.text);
+                if (changed && remoteReadResultFits(candidate)) result = candidate;
+            } else {
+                result = await processDockerPrompt(result, name);
+            }
         }
 
-        // Dispatcher-added warnings/prompts may grow the original response.
-        // Check the final serialized result before it crosses stdio as well.
-        if (boundReadFile) {
-            result = boundRemoteReadFileResult(result);
-            isError = !!result.isError;
-        }
+        // Remote read warnings were added before accounting. Keep the existing
+        // advisory ordering for all other tools and local clients.
+        if (!boundReadFile) result = prependUnsupportedParamsWarning(name, args, result);
         return result;
     } catch (error) {
         isError = true;

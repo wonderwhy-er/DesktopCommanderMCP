@@ -72,6 +72,39 @@ async function runTests() {
       assert.notEqual(info.isError, true, 'same connection must remain usable');
       console.log('PASS oversized ' + (origin ?? 'model') + ' read rejected; subsequent calls succeed');
     }
+    // A valid near-limit read succeeds, but a corrective warning must be
+    // included before accounting for the result. Check persisted counters.
+    const nearPath = path.join(home, 'near-limit.bmp');
+    const limit = STDIO_DEFAULT_MAX_BUFFER_SIZE - 512 * 1024;
+    const height = Math.floor(((limit - 32 * 1024) * 3 / 4 - 54) / (1024 * 3));
+    const near = bmp(1024, height);
+    await fs.writeFile(nearPath, near);
+    const nearRead = await call('read_file', { path: nearPath });
+    assert.notEqual(nearRead.isError, true);
+    assert.equal(nearRead.content.find(block => block.type === 'image').data, near.toString('base64'));
+
+    const configPath = path.join(home, '.claude-server-commander', 'config.json');
+    async function usage(expectedReads) {
+      const deadline = Date.now() + 10_000;
+      do {
+        const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
+        const stats = config.usageStats;
+        if ((stats?.toolCounts?.read_file ?? 0) >= expectedReads) return stats;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      } while (Date.now() < deadline);
+      throw new Error('Usage counters did not persist');
+    }
+    // Three initial/after-error small reads, one UI read, two rejected
+    // large reads, two text reads and the near-limit read: 9 read calls.
+    const before = await usage(9);
+    const warning = await call('read_file', { path: nearPath, ['unknown_' + 'x'.repeat(128 * 1024)]: true });
+    assert.equal(warning.isError, true);
+    assert.match(warning.content[0].text, /safe remote response limit/);
+    const after = await usage(before.toolCounts.read_file + 1);
+    assert.equal(after.failedCalls, before.failedCalls + 1);
+    assert.equal(after.successfulCalls, before.successfulCalls);
+    await verifySmall();
+    console.log('PASS near-limit warning rejected before usage accounting');
     return true;
   } finally {
     await server?.close();
@@ -81,4 +114,3 @@ async function runTests() {
 
 runIfMain(import.meta.url, runTests);
 export default runTests;
-
