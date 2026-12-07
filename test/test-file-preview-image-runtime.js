@@ -4,6 +4,7 @@ import {
   isAllowedImageMimeType,
   normalizeImageMimeType
 } from '../dist/ui/file-preview/src/image-preview.js';
+import { renderPayloadBody } from '../dist/ui/file-preview/src/file-type-handlers.js';
 import { runIfMain } from './helpers/run-if-main.js';
 
 async function testAllowedImageMimeTypes() {
@@ -45,6 +46,13 @@ export default async function runTests() {
     await testAllowedImageMimeTypes();
     await testDisallowedImageMimeTypes();
     await testMimeNormalization();
+    const payload={fileName:'x.png',filePath:'/tmp/x.png',fileType:'image',mimeType:'image/png',content:'YWJj'};
+    const render=p=>renderPayloadBody({payload:p,htmlMode:'rendered',startLine:0,markdownController:null});
+    assert.equal(render(payload).notice,undefined);
+    const preview=render({...payload,imagePreview:true});
+    assert.match(preview.notice,/preview.*original file is unchanged/i);
+    assert.match(preview.html,/data:image\/png;base64,YWJj/);
+
     console.log('\n✅ File preview image runtime tests passed!');
     return true;
   } catch (error) {
