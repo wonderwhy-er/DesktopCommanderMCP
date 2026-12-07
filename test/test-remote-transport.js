@@ -293,6 +293,33 @@ await test('the seen-call-id set stays bounded', async () => {
   assert(device.seenCallIds.size <= 100, `set grew to ${device.seenCallIds.size}`);
 });
 
+await test('ordinary tool logs omit request and response payloads but forward the result intact', async () => {
+  const { device } = makeDevice();
+  const result = { content: [{ type: 'text', text: 'synthetic-result-marker' },
+    { type: 'image', data: 'synthetic-base64-marker', mimeType: 'image/png' }] };
+  const input = { new: { ...payloadFor('log-test').new,
+    tool_name: 'read_file',
+    tool_args: { path: 'synthetic-request-marker' },
+    metadata: { origin_instance: 'synthetic-metadata-marker' } } };
+  let forwarded;
+  device.desktop.callClientTool = async () => result;
+  device.remoteChannel.updateCallResult = async (...args) => { forwarded = args; };
+  const captured = [];
+  const original = console.log;
+  try {
+    console.log = (...args) => captured.push(args.join(' '));
+    await device.handleNewToolCall(input);
+  } finally { console.log = original; }
+  const logs = captured.join('\n');
+  for (const marker of ['synthetic-request-marker', 'synthetic-metadata-marker',
+    'synthetic-result-marker', 'synthetic-base64-marker']) {
+    assert(!logs.includes(marker), 'private payload in ordinary log: ' + marker);
+  }
+  assert(logs.includes('Received tool call log-test: read_file'), 'request identity missing');
+  assert(logs.includes('Tool call read_file completed'), 'completion missing');
+  assert(forwarded?.[2] === result, 'forwarding changed the result');
+});
+
 // --- 2. Doorbell routing ----------------------------------------------------
 
 await test('doorbell for another device is ignored without fetching', async () => {

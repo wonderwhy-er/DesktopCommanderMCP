@@ -62,6 +62,7 @@ const TOOL_CALLS: Array<[RegExp, ((match: RegExpMatchArray) => string) | null]> 
     [/^Tool call (.*?) ?completed:?$/, (m) => `Tool call${toolName(m[1])} completed`],
     [/^Tool call (.*?) ?failed:/, (m) => `Tool call${toolName(m[1])} failed`],
     [/^Calling MCP tool: ?(.*?) ?args:/, (m) => `Calling MCP tool${m[1] ? `:${toolName(m[1])}` : ''}`],
+    [/^Calling MCP tool:\s*([\w.-]+)$/, (m) => `Calling MCP tool${m[1] ? `:${toolName(m[1])}` : ''}`],
     [/^Calling MCP tool:/, () => 'Calling MCP tool'],
     [/^Error executing tool ?([^:]*?):/, (m) => `Error executing tool${toolName(m[1])}`],
     [/^Tool call error details/, null],
