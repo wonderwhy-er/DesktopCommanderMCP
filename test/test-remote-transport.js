@@ -16,6 +16,7 @@
  */
 
 import { MCPDevice } from '../dist/remote-device/device.js';
+import { DesktopCommanderIntegration } from '../dist/remote-device/desktop-commander-integration.js';
 import { HEARTBEAT_INTERVAL_MS, RemoteChannel } from '../dist/remote-device/remote-channel.js';
 import { exitProcess } from '../dist/utils/exit-process.js';
 
@@ -302,14 +303,25 @@ await test('ordinary tool logs omit request and response payloads but forward th
     tool_args: { path: 'synthetic-request-marker' },
     metadata: { origin_instance: 'synthetic-metadata-marker' } } };
   let forwarded;
-  device.desktop.callClientTool = async () => result;
+  const desktop = new DesktopCommanderIntegration();
+  desktop.isReady = true;
+  let request;
+  desktop.mcpClient = { callTool: async (params) => { request = params; return result; } };
+  device.desktop = desktop;
   device.remoteChannel.updateCallResult = async (...args) => { forwarded = args; };
   const captured = [];
-  const original = console.log;
+  const originalLog = console.log;
+  const originalDebug = console.debug;
   try {
-    console.log = (...args) => captured.push(args.join(' '));
+    console.log = console.debug = (...args) => captured.push(args.join(' '));
     await device.handleNewToolCall(input);
-  } finally { console.log = original; }
+  } finally {
+    console.log = originalLog;
+    console.debug = originalDebug;
+  }
+  assert(request?.name === 'read_file' && request.arguments.path === input.new.tool_args.path,
+    'real integration must forward the original request');
+  assert(captured.some(line => line.includes('Calling MCP tool: read_file')), 'integration debug log not exercised');
   const logs = captured.join('\n');
   for (const marker of ['synthetic-request-marker', 'synthetic-metadata-marker',
     'synthetic-result-marker', 'synthetic-base64-marker']) {
