@@ -406,6 +406,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         - PDF: Extracts text content as markdown with page structure
                           * offset/length work as page pagination (0-based)
                           * Includes embedded images when available
+                          * Remote local PDF reads may return a complete prefix of the requested pages with continuation offset/length to fit the response budget.
+                          * options.pdfImages: false reads local PDF text only (images explicitly omitted).
                         - DOCX (.docx): Two modes depending on parameters:
                           * DEFAULT (no offset/length): Returns a text-bearing outline — shows paragraphs with text,
                             tables with cell content, styles, image refs. Skips shapes/drawings/SVG noise.

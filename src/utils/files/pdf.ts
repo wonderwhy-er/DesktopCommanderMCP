@@ -32,7 +32,9 @@ export class PdfFileHandler implements FileHandler {
             // Use existing PDF parser
             // With no length, read from offset to the last page (all pages from offset 0)
             // Note: offset defaults to 0 if undefined.
-            const pdfResult = await parsePdfToMarkdown(path, { offset, length: length ?? Infinity });
+            const pdfResult = await parsePdfToMarkdown(path, { offset, length: length ?? Infinity }, {
+                pageBudget: options?.pdfPageBudget, includeImages: options?.pdfImages, signal: options?.signal
+            });
 
             return {
                 content: '', // Main content is in metadata.pages
@@ -42,7 +44,9 @@ export class PdfFileHandler implements FileHandler {
                     author: pdfResult.metadata.author,
                     title: pdfResult.metadata.title,
                     totalPages: pdfResult.metadata.totalPages,
-                    pages: pdfResult.pages
+                    pages: pdfResult.pages,
+                    pdfContinuation: pdfResult.continuation,
+                    pdfImagesOmitted: options?.pdfImages === false
                 }
             };
         } catch (error) {
