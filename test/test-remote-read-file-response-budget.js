@@ -76,7 +76,7 @@ async function runTests() {
     // included before accounting for the result. Check persisted counters.
     const nearPath = path.join(home, 'near-limit.bmp');
     const limit = STDIO_DEFAULT_MAX_BUFFER_SIZE - 512 * 1024;
-    const height = Math.floor(((limit - 32 * 1024) * 3 / 4 - 54) / (1024 * 3));
+    const height = Math.floor(((limit - 256 * 1024) * 3 / 4 - 54) / (1024 * 3));
     const near = bmp(1024, height);
     await fs.writeFile(nearPath, near);
     const nearRead = await call('read_file', { path: nearPath });
@@ -97,7 +97,7 @@ async function runTests() {
     // Three initial/after-error small reads, one UI read, two rejected
     // large reads, two text reads and the near-limit read: 9 read calls.
     const before = await usage(9);
-    const warning = await call('read_file', { path: nearPath, ['unknown_' + 'x'.repeat(128 * 1024)]: true });
+    const warning = await call('read_file', { path: nearPath, ['unknown_' + 'x'.repeat(512 * 1024)]: true });
     assert.equal(warning.isError, true);
     assert.match(warning.content[0].text, /safe remote response limit/);
     const after = await usage(before.toolCounts.read_file + 1);
