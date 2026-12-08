@@ -15,6 +15,7 @@
  * Run: npm run build && node test/test-remote-transport.js
  */
 
+import { inspect } from 'node:util';
 import { MCPDevice } from '../dist/remote-device/device.js';
 import { DesktopCommanderIntegration } from '../dist/remote-device/desktop-commander-integration.js';
 import { HEARTBEAT_INTERVAL_MS, RemoteChannel } from '../dist/remote-device/remote-channel.js';
@@ -313,7 +314,12 @@ await test('ordinary tool logs omit request and response payloads but forward th
   const originalLog = console.log;
   const originalDebug = console.debug;
   try {
-    console.log = console.debug = (...args) => captured.push(args.join(' '));
+    console.log = console.debug = (...args) => captured.push(args.map(arg =>
+      typeof arg === 'string' ? arg : inspect(arg, { depth: null, maxArrayLength: null, maxStringLength: null })
+    ).join(' '));
+    // Prove the capture itself cannot hide a structured payload.
+    console.debug({ nested: { path: 'capture-self-test-marker' } });
+    assert(captured.pop().includes('capture-self-test-marker'), 'structured log capture lost object fields');
     await device.handleNewToolCall(input);
   } finally {
     console.log = originalLog;
