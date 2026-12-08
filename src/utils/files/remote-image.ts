@@ -11,6 +11,12 @@ const MAX_INPUT_PIXELS = 40_000_000;
 const STATIC_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
 let activePreviews = 0;
 
+class UnsupportedImageRegionError extends Error {
+    constructor() {
+        super('Image region requires a non-animated PNG, JPEG, or WebP image.');
+    }
+}
+
 function oversized(mimeType: string): Error {
     return new Error(`Image exceeds the safe remote response limit for ${mimeType}. Read a smaller copy or resize the image; the original file is unchanged.`);
 }
@@ -36,14 +42,16 @@ function matchesRasterFormat(input: Buffer, mimeType: string): boolean {
 }
 
 async function makePreview(input: Buffer, mimeType: string, signal?: AbortSignal, region?: ImageRegion): Promise<FileResult> {
-    if (!matchesRasterFormat(input, mimeType) || (mimeType === 'image/png' && isAnimatedPng(input))) {
-        throw oversized(mimeType);
+    if (!matchesRasterFormat(input, mimeType)) throw oversized(mimeType);
+    if (mimeType === 'image/png' && isAnimatedPng(input)) {
+        throw region ? new UnsupportedImageRegionError() : oversized(mimeType);
     }
     signal?.throwIfAborted();
     const sharp = (await import('sharp')).default;
     const source = sharp(input, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'error' });
     const meta = await source.metadata();
-    if ((meta.pages ?? 1) !== 1 || !meta.width || !meta.height || meta.width * meta.height > MAX_INPUT_PIXELS) throw oversized(mimeType);
+    if ((meta.pages ?? 1) !== 1) throw region ? new UnsupportedImageRegionError() : oversized(mimeType);
+    if (!meta.width || !meta.height || meta.width * meta.height > MAX_INPUT_PIXELS) throw oversized(mimeType);
     const originalWidth = meta.autoOrient?.width ?? meta.width;
     const originalHeight = meta.autoOrient?.height ?? meta.height;
 
@@ -118,6 +126,7 @@ export async function readRemoteImage(path: string, mimeType: string, mode: 'aut
             const stat = await fd.stat();
             if (!stat.isFile()) throw new Error('Remote image reads require a regular file.');
             needsPreview = stat.size > MAX_INLINE_BYTES || region !== undefined;
+            if (region && !STATIC_MIME.has(mimeType)) throw new UnsupportedImageRegionError();
             if (needsPreview && (mode === 'original' || !STATIC_MIME.has(mimeType) || stat.size > MAX_INPUT_BYTES)) {
                 throw oversized(mimeType);
             }
@@ -145,6 +154,7 @@ export async function readRemoteImage(path: string, mimeType: string, mode: 'aut
             return await makePreview(buffer, mimeType, signal, region);
         } catch (error) {
             signal?.throwIfAborted();
+            if (error instanceof UnsupportedImageRegionError) throw error;
             // An unsupported codec, malformed image, or pixel/time limit must
             // not fall back to returning the original oversized bytes.
             throw new Error(`Cannot generate a bounded remote image preview: ${error instanceof Error ? error.message : String(error)}. Read a smaller copy or resize the image.`);

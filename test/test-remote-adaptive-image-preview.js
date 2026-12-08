@@ -59,6 +59,17 @@ async function runTests() {
             assert.match(rejected.content[0].text,/smaller|resize/i);
             assert((await read({path:a})).content.some(x=>x.type==='image'));
         }
+        const smallGifPath=path.join(home,'small.gif');
+        const smallGif=await sharp(small).gif().toBuffer();
+        await fs.writeFile(smallGifPath,smallGif);
+        assert.equal((await read({path:smallGifPath})).content.find(x=>x.type==='image').data,smallGif.toString('base64'));
+        const regionError=async path=>{
+            const rejected=await read({path,options:{imageRegion:{left:0,top:0,width:8,height:8}}});
+            assert.equal(rejected.isError,true);
+            assert.match(rejected.content[0].text,/Image region requires a non-animated PNG, JPEG, or WebP image/);
+        };
+        await regionError(smallGifPath);
+        await regionError(unsupported);
         const region={left:1800,top:1200,width:128,height:96};
         const crop=await read({path:b,options:{imageRegion:region}});
         assert.notEqual(crop.isError,true,crop.content[0]?.text);
@@ -81,6 +92,7 @@ async function runTests() {
         const animationHeader=Buffer.alloc(20); animationHeader.writeUInt32BE(8,0); animationHeader.write('acTL',4);
         await fs.writeFile(apng,Buffer.concat([large.subarray(0,33),animationHeader,large.subarray(33)]));
         assert.equal((await read({path:apng})).isError,true);
+        await regionError(apng);
         assert((await read({path:a})).content.some(x=>x.type==='image'));
         const frames=Buffer.alloc(40*60*3);
         frames.fill(20,0,40*30*3); frames.fill(200,40*30*3);
@@ -90,7 +102,7 @@ async function runTests() {
         await fs.writeFile(animatedPath,animation);
         const originalAnimation=await read({path:animatedPath});
         assert.equal(originalAnimation.content.find(x=>x.type==='image').data,animation.toString('base64'));
-        assert.equal((await read({path:animatedPath,options:{imageRegion:{left:0,top:0,width:20,height:20}}})).isError,true);
+        await regionError(animatedPath);
         const exactSmall=await read({path:a,options:{imageRepresentation:'original'}});
         assert.equal(exactSmall.content.find(x=>x.type==='image').data,small.toString('base64'));
         assert.equal((await read({path:a,options:{imageRepresentation:'original',imageRegion:region}})).isError,true);
