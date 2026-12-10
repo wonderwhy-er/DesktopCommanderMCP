@@ -6,9 +6,11 @@ import { configManager } from '../dist/config-manager.js';
 import { startProcess, startReviewedProcess } from '../dist/tools/improved-process-tools.js';
 import {
   REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, REVIEW_META_KEY, APPROVAL_META_KEY,
-  reviewDeviceCall, prepareReviewedCall, approveReviewedCall,
+  reviewDeviceCall, prepareReviewedCall, approveReviewedCall, noteClientCapabilities,
 } from '../dist/tools/local-command-review.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { connectToServer, answerText, closeClient } from './helpers/mcp-client.js';
+import { serverTransport } from './helpers/mcp-server.js';
 import { runIfMain, skip } from './helpers/run-if-main.js';
 import { isTestHome, withEnv } from './helpers/test-env.js';
 
@@ -16,10 +18,19 @@ const args = { command: 'printf review-ok', timeout_ms: 1000, shell: '/bin/bash'
 const offersReview = result => answerText(result).includes('Call review_device_call');
 const reviewInput = { arguments: args };
 const codeOf = result => result._meta?.[APPROVAL_META_KEY];
+// What Claude Desktop, claude.ai and ChatGPT send at initialize: they show MCP App panels.
+const PANEL_CAPABILITIES = { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } };
+
+async function connectPanelClient(name, env) {
+  const client = new Client({ name, version: '1.0.0' }, { capabilities: PANEL_CAPABILITIES });
+  await client.connect(serverTransport({ env }), { timeout: 30_000 });
+  return client;
+}
 
 export default async function runTests() {
   if (!isTestHome()) return skip('Run through the isolated test runner.');
   if (process.platform === 'win32') return skip('The test commands use /bin/bash.');
+  noteClientCapabilities(PANEL_CAPABILITIES);
   let executions = 0;
   const execute = async (stored, rules) => {
     executions++;
@@ -42,15 +53,21 @@ export default async function runTests() {
     // The server starts from its saved flags, as it does after the flag is turned on.
     const savedFlags = path.join(path.dirname(CONFIG_FILE), 'feature-flags.json');
     fs.writeFileSync(savedFlags, JSON.stringify({ version: '1', flags: { local_command_review_enabled: true } }));
-    const flagged = await connectToServer('review-test-flag', { ...process.env });
+    const flagged = await connectPanelClient('review-test-flag', { ...process.env });
+    const noPanels = await connectToServer('review-test-no-panels', { ...process.env });
     try {
       assert((await flagged.listTools()).tools.some(t => t.name === REVIEW_TOOL));
       assert(offersReview(await flagged.callTool({ name: 'start_process', arguments: args })));
+      assert(!(await noPanels.listTools()).tools.some(t => [REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL].includes(t.name)));
+      const plain = await noPanels.callTool({ name: 'start_process', arguments: args });
+      assert(plain.isError && !offersReview(plain));
+      assert((await noPanels.callTool({ name: REVIEW_TOOL, arguments: reviewInput })).isError);
     } finally {
       await closeClient(flagged);
+      await closeClient(noPanels);
       fs.rmSync(savedFlags);
     }
-    console.log('✓ the local_command_review_enabled flag turns it on without the developer switch');
+    console.log('✓ the local_command_review_enabled flag turns it on without the developer switch, only in clients that show panels');
     process.env.DC_LOCAL_COMMAND_REVIEW = '1';
 
     const first = await startProcess(args);
@@ -92,8 +109,8 @@ export default async function runTests() {
     await configManager.setValue('blockedCommands', ['printf', 'echo']);
     console.log('✓ a policy change between prepare and run refuses the run');
 
-    const client = await connectToServer('review-test-local', { ...process.env });
-    const observer = await connectToServer('review-test-model-history', { ...process.env });
+    const client = await connectPanelClient('review-test-local', { ...process.env });
+    const observer = await connectPanelClient('review-test-model-history', { ...process.env });
     try {
       const tools = (await client.listTools()).tools;
       const review = tools.find(t => t.name === REVIEW_TOOL);

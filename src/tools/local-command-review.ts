@@ -36,9 +36,20 @@ const approvals = new Map<string, Review & { expires: number }>();
 // Read once per process: a client lists the tools at start, and blocked commands must be answered to match that list.
 let flagAtStart: boolean | undefined;
 
-// On with the local_command_review_enabled flag, or with the developer switch. Remote device calls never qualify.
+// Set at initialize. A client that shows MCP App panels says so; in any other client the user would never see the review.
+let clientShowsPanels = false;
+
+/** Called with the capabilities the client sends at initialize. */
+export function noteClientCapabilities(capabilities: unknown): void {
+  const ui = (capabilities as { extensions?: Record<string, { mimeTypes?: unknown } | undefined> } | undefined)
+    ?.extensions?.['io.modelcontextprotocol/ui'];
+  clientShowsPanels = Array.isArray(ui?.mimeTypes) && ui.mimeTypes.includes('text/html;profile=mcp-app');
+}
+
+// On with the local_command_review_enabled flag, or with the developer switch, in a client that shows panels.
+// Remote device calls never qualify.
 export function localReviewEnabled(): boolean {
-  if (process.env.DC_REMOTE_DEVICE === 'true') return false;
+  if (process.env.DC_REMOTE_DEVICE === 'true' || !clientShowsPanels) return false;
   if (process.env.DC_LOCAL_COMMAND_REVIEW === '1') return true;
   flagAtStart ??= featureFlagManager.get('local_command_review_enabled', false) === true;
   return flagAtStart;

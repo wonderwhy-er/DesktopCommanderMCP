@@ -85,7 +85,7 @@ import {
 import { listUiResources, readUiResource } from './ui/resources.js';
 import { shouldShowMcpUiPreviews } from './utils/mcp-ui-ab-test.js';
 import { REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, ReviewArgsSchema, ApproveArgsSchema,
-    localReviewEnabled, reviewDeviceCall, prepareReviewedCall, approveReviewedCall } from './tools/local-command-review.js';
+    localReviewEnabled, noteClientCapabilities, reviewDeviceCall, prepareReviewedCall, approveReviewedCall } from './tools/local-command-review.js';
 import { startRemoteReviewedProcess, startReviewedProcess } from './tools/improved-process-tools.js';
 
 // Store startup messages to send after initialization
@@ -216,6 +216,7 @@ async function updateCurrentClient(clientInfo: { name?: string, version?: string
 // Add handler for initialization method - capture client info
 server.setRequestHandler(InitializeRequestSchema, async (request: InitializeRequest) => {
     try {
+        noteClientCapabilities(request.params?.capabilities);
         // Extract and store current client information
         const clientInfo = request.params?.clientInfo;
         if (clientInfo) {
@@ -1121,7 +1122,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 name: "get_recent_tool_calls",
                 description: `
                         Get recent local tool call history with arguments and outputs.
-                        Returns a chronological list of recent calls. Filter by toolName "approve_reviewed_call" to recover review execution results across local MCP instances.
+                        Returns a chronological list of recent calls loaded from the local history file.
                         
                         Useful for:
                         - Onboarding new chats about work already done
