@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { commandManager } from '../command-manager.js';
 import { configManager } from '../config-manager.js';
 import { capture } from '../utils/capture.js';
+import { featureFlagManager } from '../utils/feature-flags.js';
 import { StartProcessArgsSchema } from './schemas.js';
 import type { ServerResult } from '../types.js';
 
@@ -32,11 +33,15 @@ const MAX_APPROVALS = 20;
 // Process memory only: the model can read files through Desktop Commander, so codes are never written to disk.
 const approvals = new Map<string, Review & { expires: number }>();
 
-// Opt-in for now. Remote device calls never qualify.
+// Read once per process: a client lists the tools at start, and blocked commands must be answered to match that list.
+let flagAtStart: boolean | undefined;
+
+// On with the local_command_review_enabled flag, or with the developer switch. Remote device calls never qualify.
 export function localReviewEnabled(): boolean {
-  return process.platform === 'darwin'
-    && process.env.DC_LOCAL_COMMAND_REVIEW === '1'
-    && process.env.DC_REMOTE_DEVICE !== 'true';
+  if (process.platform !== 'darwin' || process.env.DC_REMOTE_DEVICE === 'true') return false;
+  if (process.env.DC_LOCAL_COMMAND_REVIEW === '1') return true;
+  flagAtStart ??= featureFlagManager.get('local_command_review_enabled', false) === true;
+  return flagAtStart;
 }
 
 function refusal(text: string): ServerResult {

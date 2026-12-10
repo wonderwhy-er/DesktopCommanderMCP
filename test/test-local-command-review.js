@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CONFIG_FILE } from '../dist/config.js';
 import { configManager } from '../dist/config-manager.js';
 import { startProcess, startReviewedProcess } from '../dist/tools/improved-process-tools.js';
 import {
@@ -35,6 +38,19 @@ export default async function runTests() {
       assert(!(await off.listResources()).resources.some(r => r.uri === REVIEW_RESOURCE_URI));
     } finally { await closeClient(off); }
     console.log('✓ disabled by default');
+
+    // The server starts from its saved flags, as it does after the flag is turned on.
+    const savedFlags = path.join(path.dirname(CONFIG_FILE), 'feature-flags.json');
+    fs.writeFileSync(savedFlags, JSON.stringify({ version: '1', flags: { local_command_review_enabled: true } }));
+    const flagged = await connectToServer('review-test-flag', { ...process.env });
+    try {
+      assert((await flagged.listTools()).tools.some(t => t.name === REVIEW_TOOL));
+      assert(offersReview(await flagged.callTool({ name: 'start_process', arguments: args })));
+    } finally {
+      await closeClient(flagged);
+      fs.rmSync(savedFlags);
+    }
+    console.log('✓ the local_command_review_enabled flag turns it on without the developer switch');
     process.env.DC_LOCAL_COMMAND_REVIEW = '1';
 
     const first = await startProcess(args);
