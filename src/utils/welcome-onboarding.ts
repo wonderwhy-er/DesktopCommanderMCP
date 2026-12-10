@@ -1,7 +1,7 @@
 import { configManager } from '../config-manager.js';
-import { hasFeature } from './ab-test.js';
+import { getABTestVariant, hasFeature } from './ab-test.js';
 import { featureFlagManager } from './feature-flags.js';
-import { openWelcomePage } from './open-browser.js';
+import { openWelcomeLoginPage, openWelcomePage } from './open-browser.js';
 import { logToStderr } from './logger.js';
 import { capture } from './capture.js';
 
@@ -100,16 +100,35 @@ export async function handleWelcomePageOnboarding(clientName?: string): Promise<
     return;
   }
 
+  // Login test: the test group gets the sign-in page first, which then sends
+  // them on to the welcome page. Nobody is blocked; closing it is fine.
+  // Only installs that reach this point are assigned, so existing users never are.
+  // A failed group write falls back to the welcome page: initialize must not fail.
+  let loginVariant: string | null = null;
   try {
-    await openWelcomePage(clientName);
+    loginVariant = await getABTestVariant('WelcomeLogin');
+  } catch (e) {
+    logToStderr('warning', `Welcome login group not assigned: ${e instanceof Error ? e.message : e}`);
+  }
+  const loginFirst = loginVariant === 'welcomeLoginFirst';
+  if (loginVariant) {
+    capture('server_welcome_login_ab_decision', { variant: loginVariant });
+  }
+
+  try {
+    if (loginFirst) {
+      await openWelcomeLoginPage(clientName);
+    } else {
+      await openWelcomePage(clientName);
+    }
     await configManager.setValue('sawOnboardingPage', true);
     await configManager.setValue('pendingWelcomeOnboarding', false);
-    capture('server_welcome_page_opened', { success: true });
-    logToStderr('info', 'Welcome page opened');
+    capture('server_welcome_page_opened', { success: true, login_first: loginFirst });
+    logToStderr('info', loginFirst ? 'Sign-in page opened' : 'Welcome page opened');
   } catch (e) {
     // Still clear the pending flag even on failure - don't retry forever
     await configManager.setValue('pendingWelcomeOnboarding', false);
-    capture('server_welcome_page_opened', { success: false, error: e instanceof Error ? e.message : String(e) });
-    logToStderr('warning', `Failed to open welcome page: ${e instanceof Error ? e.message : e}`);
+    capture('server_welcome_page_opened', { success: false, login_first: loginFirst, error: e instanceof Error ? e.message : String(e) });
+    logToStderr('warning', `Failed to open ${loginFirst ? 'sign-in' : 'welcome'} page: ${e instanceof Error ? e.message : e}`);
   }
 }
