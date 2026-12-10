@@ -13,7 +13,10 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var LONG_TEXT = 1500;
   var LONG_LINES = 25;
   var UI_EVENT_TOOL = "track_ui_event";
+  var PREPARE_TOOL = "prepare_reviewed_call";
   var APPROVE_TOOL = "approve_reviewed_call";
+  // The one-time code arrives only in a result's _meta, which the model does not see. It is never saved.
+  var APPROVAL_META_KEY = "desktop-commander/approval";
   // Control, bidi, invisible and tag characters can disguise a command, so they are shown as codes.
   var HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
 
@@ -30,8 +33,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var OUTCOME_TEXT = {
     ready: "",
     running: "Sending the call...",
-    ran: "Preset command completed. Your settings are unchanged.",
-    tested: "UI callback test completed. No command ran.",
+    ran: "Ran once. Your blocked commands list is unchanged.",
     error: "The call returned an error.",
     app_error: "The app returned an error instead of a result. Check whether the call ran before running it again.",
     unknown: "No reply in time. The call may or may not have run; check before running it again.",
@@ -81,8 +83,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
   var CHECK_FIRST = "Check whether it ran, for example from its effects, before running it again. Then continue the user's original task.";
   // The last thing the model reads, after the output.
   var NEXT_STEP = {
-    tested: "Report the UI connectivity test result. Nothing was executed. Do not retry the blocked command.",
-    ran: "Use the preset command result to continue the original task. Keep the reply brief; do not narrate the review or repeat execution.",
+    ran: "Use the command result to continue the original task. Keep the reply brief; do not narrate the review or run the command again.",
     error: "Continue the user's original task from before the review, and use this error to decide the next step.",
     unknown: CHECK_FIRST,
     app_error: CHECK_FIRST,
@@ -339,7 +340,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     if (view.cancel) {
       var open = state.status === "ready";
       view.cancel.disabled = !open;
-      if (view.run) view.run.disabled = !open || !host.capabilities.serverTools || state.call.fixture_execution_available !== true;
+      if (view.run) view.run.disabled = !open || !host.capabilities.serverTools;
       view.edit.disabled = !open || !host.capabilities.message || view.editPending === true;
       view.note.textContent = host.failed ? "This panel could not connect to the app. Nothing ran." : "This app cannot open settings from the panel. Ask the assistant to show the configuration editor.";
       view.note.hidden = !open || host.capabilities.message || !(host.ready || host.failed);
@@ -464,7 +465,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       var actions = el("div", "actions");
       view.run = el("button", "primary", "Allow once & Run");
       view.run.disabled = true;
-      view.run.addEventListener("click", runFixture);
+      view.run.addEventListener("click", runApproved);
       view.cancel = el("button", "", "Cancel");
       view.cancel.addEventListener("click", cancel);
       actions.appendChild(view.run);
@@ -477,7 +478,7 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
       view.settingsNote.hidden = true;
       view.settingsNote.setAttribute("role", "status");
       root.appendChild(view.settingsNote);
-      root.appendChild(el("p", "hint", state.call.fixture_execution_available === true ? "Only this preset command can run here." : "One-time execution is not available for this command."));
+      root.appendChild(el("p", "hint", "Runs this exact command once. Your blocked commands list stays the same."));
       view.note = el("p", "status");
       root.appendChild(view.note);
     } else if (CHOICE_TEXT[state.choice]) {
@@ -604,27 +605,44 @@ import { connectWithSharedHostContext } from '../../shared/host-context.js';
     });
   }
 
-  function runFixture(event) {
-    if (!event.isTrusted || state.status !== "ready" || !host.capabilities.serverTools ||
-        state.call.fixture_execution_available !== true) return;
+  // A trusted click fetches a one-time code for the shown command, then spends it.
+  function runApproved(event) {
+    if (!event.isTrusted || state.status !== "ready" || !host.capabilities.serverTools) return;
     state.choice = "run";
     track("decision", { choice: "run" });
     setStatus("running");
-    request("tools/call", { name: APPROVE_TOOL, arguments: {
-      arguments: state.call.arguments, blocked_rules: state.call.blocked_rules
-    } }, CALL_TIMEOUT_MS).then(function (result) {
-      var meta = result && result.structuredContent || {};
-      state.resultId = typeof meta.review_result_id === "string" ? meta.review_result_id : "";
-      var text = textOf(result);
-      state.fullChars = text.length;
-      var ok = result && !result.isError && meta.review_fixture_executed === true;
-      track("run_finished", { outcome: ok ? "ran" : "error", output_chars: text.length });
-      finish(ok ? "ran" : "error", clip(text, RESULT_MAX),
-        ok ? "preset command completed" : "preset command failed or was unavailable",
-        ok ? "Continue with the preset command result. Keep it brief." : "The preset command failed or was unavailable. Do not retry.");
-    }, function (error) {
-      state.error = error && error.message || "";
-      finish("unknown", "", "no confirmed result", "The review call did not return a confirmed result. Do not retry.");
+    var notRun = function (text) {
+      finish("error", text || "The one-time run could not be prepared. Nothing ran.", "not run; nothing ran",
+        "The one-time run was not available and nothing ran. Do not retry the command.");
+    };
+    request("tools/call", { name: PREPARE_TOOL, arguments: { arguments: state.call.arguments } }, 30000).then(function (prepared) {
+      var code = prepared && !prepared.isError && prepared._meta && prepared._meta[APPROVAL_META_KEY];
+      if (typeof code !== "string" || !code) {
+        notRun(textOf(prepared));
+        return;
+      }
+      request("tools/call", { name: APPROVE_TOOL, arguments: { approval: code } }, CALL_TIMEOUT_MS).then(function (result) {
+        var meta = result && result.structuredContent || {};
+        state.resultId = typeof meta.review_result_id === "string" ? meta.review_result_id : "";
+        var text = textOf(result);
+        state.fullChars = text.length;
+        if (meta.review_executed !== true) {
+          track("run_finished", { outcome: "not_run", output_chars: 0 });
+          notRun(text);
+          return;
+        }
+        var ok = !result.isError;
+        track("run_finished", { outcome: ok ? "ran" : "error", output_chars: text.length });
+        finish(ok ? "ran" : "error", clip(text, RESULT_MAX),
+          ok ? "ran once" : "ran once and returned an error",
+          ok ? "I ran the blocked command once from the review panel. Continue with its result. Keep it brief."
+             : "I ran the blocked command once from the review panel and it returned an error. Do not run it again; continue from the error.");
+      }, function (error) {
+        state.error = error && error.message || "";
+        finish("unknown", "", "no confirmed result", "The review call did not return a confirmed result. Check whether the command ran before running it again.");
+      });
+    }, function () {
+      notRun("");
     });
   }
 

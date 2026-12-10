@@ -2,7 +2,7 @@ import {
   terminalManager, MAX_BUFFERED_OUTPUT_CHARS, getProcessWaitLimit, type ProcessStartResult,
 } from '../terminal-manager.js';
 import { commandManager, type UnseenProgram } from '../command-manager.js';
-import { prepareLocalReview } from './local-command-review.js';
+import { matchedBlockRules, prepareLocalReview } from './local-command-review.js';
 import { StartProcessArgsSchema, ReadProcessOutputArgsSchema, InteractWithProcessArgsSchema, ForceTerminateArgsSchema, ListSessionsArgsSchema } from './schemas.js';
 import { capture } from "../utils/capture.js";
 import { ServerResult } from '../types.js';
@@ -152,6 +152,21 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
 /** Called only after the separate local review handler confirms human consent. */
 export async function startReviewedProcess(args: unknown, reviewedRules: ReadonlySet<string>): Promise<ServerResult> {
   return startProcessInternal(args, 20_000, reviewedRules);
+}
+
+/**
+ * Remote device only: the Remote server marks a call review_once only after the user
+ * pressed Run once in its review panel. The command runs once with only the blocklist
+ * rules it matches skipped; anything the check cannot read stays refused as usual.
+ */
+export async function startRemoteReviewedProcess(args: unknown): Promise<ServerResult> {
+  const parsed = StartProcessArgsSchema.safeParse(args);
+  if (!parsed.success) return startProcessInternal(args, MAX_PROCESS_WAIT_MS);
+  const config = await configManager.getConfig();
+  const shellUsed = getCommandShell(parsed.data.shell, config.defaultShell);
+  const rules = await matchedBlockRules(parsed.data.command, shellUsed);
+  if (rules) capture('server_remote_command_review_run', { rules_count: rules.length });
+  return startProcessInternal(parsed.data, MAX_PROCESS_WAIT_MS, rules && new Set(rules));
 }
 
 async function startProcessInternal(args: unknown, maxWaitMs: number, reviewedRules?: ReadonlySet<string>, offerLocalReview = false): Promise<ServerResult> {

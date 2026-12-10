@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { configManager } from '../dist/config-manager.js';
 import { startProcess, startReviewedProcess } from '../dist/tools/improved-process-tools.js';
-import { REVIEW_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, REVIEW_META_KEY, reviewDeviceCall, approveReviewedCall } from '../dist/tools/local-command-review.js';
+import {
+  REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, REVIEW_META_KEY, APPROVAL_META_KEY,
+  reviewDeviceCall, prepareReviewedCall, approveReviewedCall,
+} from '../dist/tools/local-command-review.js';
 import { connectToServer, answerText, closeClient } from './helpers/mcp-client.js';
 import { runIfMain, skip } from './helpers/run-if-main.js';
 import { isTestHome, withEnv } from './helpers/test-env.js';
@@ -9,14 +12,11 @@ import { isTestHome, withEnv } from './helpers/test-env.js';
 const args = { command: 'printf review-ok', timeout_ms: 1000, shell: '/bin/bash' };
 const offersReview = result => answerText(result).includes('Call review_device_call');
 const reviewInput = { arguments: args };
-const approvalInput = { ...reviewInput, blocked_rules: ['printf'] };
+const codeOf = result => result._meta?.[APPROVAL_META_KEY];
 
 export default async function runTests() {
   if (!isTestHome()) return skip('Run through the isolated test runner.');
-  if (process.platform !== 'darwin') return skip('Local command review prototype is currently scoped to macOS.');
-  let hostDecision = false;
-  let prompts = 0;
-  let lastPrompt = '';
+  if (process.platform !== 'darwin') return skip('Local command review is currently scoped to macOS.');
   let executions = 0;
   const execute = async (stored, rules) => {
     executions++;
@@ -36,151 +36,101 @@ export default async function runTests() {
     } finally { await closeClient(off); }
     console.log('✓ disabled by default');
     process.env.DC_LOCAL_COMMAND_REVIEW = '1';
-    // Internal unit tests simulate the trusted host confirmation callback.
-    // The callback is not exposed as MCP tool input.
-    const confirm = async message => {
-      prompts++;
-      lastPrompt = message;
-      return hostDecision;
-    };
+
+    const first = await startProcess(args);
+    assert(first.isError && offersReview(first));
+    const panel = await reviewDeviceCall(reviewInput);
+    assert.equal(panel.structuredContent.status, 'awaiting_user');
+    assert.deepEqual(panel._meta[REVIEW_META_KEY].blocked_rules, ['printf']);
+    assert.equal(codeOf(panel), undefined);
+    assert.equal(executions, 0);
+    console.log('✓ opening the review grants nothing');
+
+    assert((await approveReviewedCall({ approval: 'x'.repeat(43) }, execute)).isError);
+    assert((await approveReviewedCall({ arguments: args }, execute)).isError);
+    assert.equal(executions, 0);
+    const prepared = await prepareReviewedCall(reviewInput);
+    const code = codeOf(prepared);
+    assert(typeof code === 'string' && code.length >= 32);
+    assert(!answerText(prepared).includes(code) && !JSON.stringify(prepared.structuredContent ?? {}).includes(code));
+    const result = await approveReviewedCall({ approval: code }, execute);
+    assert(!result.isError, answerText(result));
+    assert(answerText(result).includes('review-ok'));
+    assert.equal(executions, 1);
+    assert((await approveReviewedCall({ approval: code }, execute)).isError);
+    assert.equal(executions, 1);
+    assert((await startProcess(args)).isError);
+    assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
+    console.log('✓ a code runs the command once and only once; guessed codes refused; policy unchanged');
+
+    const combined = await reviewDeviceCall({ arguments: { ...args, command: 'printf review-ok; echo second' } });
+    assert.deepEqual(combined._meta[REVIEW_META_KEY].blocked_rules, ['printf', 'echo']);
+    assert(!offersReview(await startProcess({ ...args, command: "printf ok; bash -c 'echo )'" })));
+    assert(!offersReview(await startProcess({ ...args, command: 'printf )' })));
+    console.log('✓ all matched rules shown; parse failures do not get approvals');
+
+    const stale = codeOf(await prepareReviewedCall(reviewInput));
+    await configManager.setValue('blockedCommands', ['printf', 'echo', 'sudo']);
+    assert((await approveReviewedCall({ approval: stale }, execute)).isError);
+    assert.equal(executions, 1);
+    await configManager.setValue('blockedCommands', ['printf', 'echo']);
+    console.log('✓ a policy change between prepare and run refuses the run');
+
+    const client = await connectToServer('review-test-local', { ...process.env });
+    const observer = await connectToServer('review-test-model-history', { ...process.env });
     try {
-      const first = await startProcess(args);
-      assert(first.isError && offersReview(first));
-      assert(!answerText(first).includes('review_id'));
-      const panel = await reviewDeviceCall(reviewInput);
-      assert.equal(panel.structuredContent.status, 'awaiting_user');
-      assert.deepEqual(panel._meta[REVIEW_META_KEY].blocked_rules, ['printf']);
-      assert.equal(panel._meta[REVIEW_META_KEY].arguments.command, args.command);
-      assert.equal(executions, 0);
-      assert((await approveReviewedCall({ ...approvalInput, origin: 'ui' }, execute, confirm)).isError);
-      assert((await approveReviewedCall({ ...approvalInput, blocked_rules: ['echo'] }, execute, confirm)).isError);
-      assert((await approveReviewedCall({ arguments: { ...args, command: 'true' }, blocked_rules: ['printf'] }, execute, confirm)).isError);
-      assert.equal(prompts, 0);
-      assert((await approveReviewedCall(approvalInput, execute)).isError);
-      assert.equal(prompts, 0);
-      assert((await approveReviewedCall(approvalInput, execute, confirm)).isError);
-      assert.equal(prompts, 1);
-      assert(lastPrompt.includes(args.command) && lastPrompt.includes('printf') && lastPrompt.includes(args.shell));
-      assert.equal(executions, 0);
-      // A repeated request does not carry approval from the previous call.
-      assert((await approveReviewedCall(approvalInput, execute, confirm)).isError);
-      assert.equal(prompts, 2);
-      assert.equal(executions, 0);
-      console.log('✓ every execution requires fresh chat consent; forged arguments and incorrect rules refused');
-
-      hostDecision = true;
-      const result = await approveReviewedCall(approvalInput, execute, confirm);
-      assert(!result.isError, answerText(result));
-      assert(answerText(result).includes('review-ok'));
-      assert.equal(executions, 1);
-      assert((await startProcess(args)).isError);
-      hostDecision = false;
-      assert((await approveReviewedCall(approvalInput, execute, confirm)).isError);
-      assert.equal(executions, 1);
-      assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
-      console.log('✓ simulated approval runs harmless command once; a repeated request needs fresh consent; policy unchanged');
-
-      const combined = await reviewDeviceCall({ arguments: { ...args, command: 'printf review-ok; echo second' } });
-      assert.deepEqual(combined._meta[REVIEW_META_KEY].blocked_rules, ['printf', 'echo']);
-      assert(!offersReview(await startProcess({ ...args, command: "printf ok; bash -c 'echo )'" })));
-      assert(!offersReview(await startProcess({ ...args, command: 'printf )' })));
-      console.log('✓ all matched rules shown; parse failures do not get approvals');
-
-      const previous = await reviewDeviceCall(reviewInput);
-      const oldRules = previous.structuredContent.review.blocked_rules;
-      await configManager.setValue('blockedCommands', ['echo']);
-      assert((await approveReviewedCall({ ...reviewInput, blocked_rules: oldRules }, execute, confirm)).isError);
-      assert.equal(executions, 1);
-      console.log('✓ commands no longer matching policy are refused');
-      await configManager.setValue('blockedCommands', ['printf', 'echo']);
-      const client = await connectToServer('review-test-local', { ...process.env });
-      try {
-        const tools = (await client.listTools()).tools;
-        const review = tools.find(t => t.name === REVIEW_TOOL);
-        const approval = tools.find(t => t.name === APPROVE_TOOL);
-        assert.equal(review._meta.ui.resourceUri, REVIEW_RESOURCE_URI);
-        assert(review.inputSchema.properties.arguments);
-        assert(!review.inputSchema.properties.review_id);
-        assert.deepEqual(approval._meta.ui.visibility, ['app']);
-        assert.equal(approval._meta['openai/visibility'], 'private');
-        const blocked = await client.callTool({ name: 'start_process', arguments: args });
-        assert(blocked.isError && offersReview(blocked));
-        const panel = await client.callTool({ name: REVIEW_TOOL, arguments: reviewInput });
-        assert.equal(panel._meta[REVIEW_META_KEY].arguments.command, args.command);
-        const resource = await client.readResource({ uri: REVIEW_RESOURCE_URI });
-        const html = resource.contents[0].text;
-        assert(!html.includes('Test UI callback') && !html.includes('Development test:') && html.includes('in your blocked commands list') && html.includes('Allow once & Run') && html.includes('Edit blocked commands'));
-        assert(html.includes('approve_reviewed_call') && html.includes('ui/initialize'));
-        assert.equal(panel.structuredContent.review.arguments.command, args.command);
-        assert.deepEqual(panel.structuredContent.review.blocked_rules, ['printf']);
-        // Parse the inline JS without executing it.
-        const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1];
-        assert(script);
-        new Function(script);
-        // A second process can show the same original command without a
-        // pending-state lookup, even when the first client is unavailable.
-        const other = await connectToServer('review-test-separate-widget', { ...process.env });
-        try {
-          const otherPanel = await other.callTool({ name: REVIEW_TOOL, arguments: reviewInput });
-          assert.deepEqual(otherPanel.structuredContent.review.arguments, panel.structuredContent.review.arguments);
-          assert.deepEqual(otherPanel.structuredContent.review.blocked_rules, ['printf']);
-          const badRules = await other.callTool({ name: APPROVE_TOOL, arguments: { ...approvalInput, blocked_rules: ['echo'] } });
-          assert(badRules.isError && answerText(badRules).includes('Matched blocklist rules changed'));
-        } finally { await closeClient(other); }
-        const invalid = await client.callTool({ name: APPROVE_TOOL, arguments: { ...approvalInput, decision: 'approve' } });
-        assert(invalid.isError);
-        const forgedOrigin = await client.callTool({ name: 'start_process', arguments: { ...args, origin: 'ui', user_approved_override: true } });
-        assert(forgedOrigin.isError);
-        const remoteMarked = await client.callTool({ name: 'start_process', arguments: args, _meta: { remote: true } });
-        assert(remoteMarked.isError && !offersReview(remoteMarked));
-      } finally { await closeClient(client); }
-      // Real separate MCP clients exercise the non-executing private callback.
-      const observer = await connectToServer('review-test-model-history', { ...process.env });
-      const fresh = await connectToServer('review-test-widget', { ...process.env });
-      try {
-        const result = await fresh.callTool({ name: APPROVE_TOOL, arguments: approvalInput });
-        assert(!result.isError && result.structuredContent.review_probe === true);
-        assert(answerText(result).includes('No command was executed'));
-        const resultId = result.structuredContent.review_result_id;
-        assert(resultId);
-        const history = await observer.callTool({ name: 'get_recent_tool_calls', arguments: {
-          toolName: APPROVE_TOOL, maxResults: 50
-        }});
-        assert(answerText(history).includes(resultId), answerText(history));
-        assert(answerText(history).includes('No command was executed'));
-        assert((await observer.callTool({ name: 'start_process', arguments: args })).isError);
-        console.log('✓ app-only callback returns test receipt across separate MCP processes; blocked command remains blocked');
-      } finally {
-        await closeClient(fresh);
-        await closeClient(observer);
+      const tools = (await client.listTools()).tools;
+      const review = tools.find(t => t.name === REVIEW_TOOL);
+      assert.equal(review._meta.ui.resourceUri, REVIEW_RESOURCE_URI);
+      for (const name of [PREPARE_TOOL, APPROVE_TOOL]) {
+        const tool = tools.find(t => t.name === name);
+        assert.deepEqual(tool._meta.ui.visibility, ['app']);
+        assert.equal(tool._meta['openai/visibility'], 'private');
       }
-      const fixtureClient = await connectToServer('review-test-fixed-fixture', { ...process.env, DC_LOCAL_REVIEW_FIXTURE: '1' });
-      try {
-        const fixture = { arguments: { command: 'printf "hello from review test\\n"', shell: '/bin/bash', timeout_ms: 10000 }, blocked_rules: ['printf'] };
-        const before = await fixtureClient.callTool({ name: 'start_process', arguments: fixture.arguments });
-        assert(before.isError);
-        const panel = await fixtureClient.callTool({ name: REVIEW_TOOL, arguments: { arguments: fixture.arguments } });
-        assert.equal(panel.structuredContent.review.fixture_execution_available, true);
-        assert(answerText(panel).includes('no further tool calls are needed'));
-        const result = await fixtureClient.callTool({ name: APPROVE_TOOL, arguments: fixture });
-        assert(!result.isError && result.structuredContent.review_fixture_executed === true, answerText(result));
-        assert.equal(answerText(result).trim(), 'hello from review test');
-        assert((await fixtureClient.callTool({ name: APPROVE_TOOL, arguments: approvalInput })).isError);
-        assert((await fixtureClient.callTool({ name: 'start_process', arguments: fixture.arguments })).isError);
-        assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
-        console.log('✓ fixed development fixture produces real output, other callbacks refuse, ordinary block remains');
-      } finally { await closeClient(fixtureClient); }
-      console.log('✓ separate MCP processes can read and revalidate the same review; forged and remote-marked calls refused');
-      const remote = await connectToServer('review-test-remote', { ...process.env, DC_REMOTE_DEVICE: 'true' });
-      try {
-        assert(!(await remote.listTools()).tools.some(t => t.name === REVIEW_TOOL || t.name === APPROVE_TOOL));
-        const refusal = await remote.callTool({ name: 'start_process', arguments: args });
-        assert(refusal.isError && !offersReview(refusal));
-      } finally { await closeClient(remote); }
-      console.log('✓ remote device remains unchanged');
+      const panel = await client.callTool({ name: REVIEW_TOOL, arguments: reviewInput });
+      assert.equal(panel._meta[REVIEW_META_KEY].arguments.command, args.command);
+      const html = (await client.readResource({ uri: REVIEW_RESOURCE_URI })).contents[0].text;
+      assert(html.includes('Allow once & Run') && html.includes('prepare_reviewed_call') && html.includes('approve_reviewed_call'));
+      const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1];
+      assert(script);
+      new Function(script);
+
+      // A code is valid only in the process that issued it.
+      const foreign = codeOf(await observer.callTool({ name: PREPARE_TOOL, arguments: reviewInput }));
+      assert((await client.callTool({ name: APPROVE_TOOL, arguments: { approval: foreign } })).isError);
+
+      const code = codeOf(await client.callTool({ name: PREPARE_TOOL, arguments: reviewInput }));
+      const ran = await client.callTool({ name: APPROVE_TOOL, arguments: { approval: code } });
+      assert(!ran.isError && ran.structuredContent.review_executed === true, answerText(ran));
+      assert(answerText(ran).includes('review-ok'));
+      const history = await observer.callTool({ name: 'get_recent_tool_calls', arguments: { toolName: APPROVE_TOOL, maxResults: 50 } });
+      assert(answerText(history).includes(ran.structuredContent.review_result_id), answerText(history));
+      assert(!answerText(history).includes(code));
+      assert((await client.callTool({ name: APPROVE_TOOL, arguments: { approval: code } })).isError);
+      assert((await client.callTool({ name: 'start_process', arguments: { ...args, origin: 'ui' } })).isError);
+      const remoteMarked = await client.callTool({ name: 'start_process', arguments: args, _meta: { remote: true } });
+      assert(remoteMarked.isError && !offersReview(remoteMarked));
+      // Only the remote-device wrapper's server honors the server's run-once mark.
+      assert((await client.callTool({ name: 'start_process', arguments: args, _meta: { remote: true, review_once: true } })).isError);
+      console.log('✓ MCP flow runs once; codes do not cross processes or reach history; forged and remote-marked calls refused');
     } finally {
-      // Test runner owns isolated configuration and cleanup.
+      await closeClient(client);
+      await closeClient(observer);
     }
+
+    const remote = await connectToServer('review-test-remote', { ...process.env, DC_REMOTE_DEVICE: 'true' });
+    try {
+      assert(!(await remote.listTools()).tools.some(t => [REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL].includes(t.name)));
+      const refusal = await remote.callTool({ name: 'start_process', arguments: args });
+      assert(refusal.isError && !offersReview(refusal));
+      const marked = { remote: true, review_once: true };
+      const once = await remote.callTool({ name: 'start_process', arguments: args, _meta: marked });
+      assert(!once.isError && answerText(once).includes('review-ok'), answerText(once));
+      assert((await remote.callTool({ name: 'start_process', arguments: args, _meta: { remote: true } })).isError);
+      assert((await remote.callTool({ name: 'start_process', arguments: { ...args, command: 'printf )' }, _meta: marked })).isError);
+      assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
+    } finally { await closeClient(remote); }
+    console.log('✓ remote device: no local review; a server run-once mark runs the command once, parse failures stay refused');
   });
   return true;
 }

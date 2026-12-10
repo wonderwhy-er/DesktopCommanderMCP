@@ -159,7 +159,7 @@ try {
     assert.equal(f.channel.isReachable(), true);
     assert.equal(f.capabilities.at(-1).transport_mqtt_v1, true);
     assert.deepEqual(Object.keys(f.capabilities.at(-1)).sort(), [
-        'app_version', 'transport_mqtt_v1',
+        'app_version', 'review_once_v1', 'transport_mqtt_v1',
     ]);
     publisher = await connectAsync(url, tlsOptions);
     const topic = mqttDoorbellTopic('owner', 'device');

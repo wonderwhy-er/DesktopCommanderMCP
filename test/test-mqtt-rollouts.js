@@ -59,7 +59,7 @@ for (const rollouts of [{}, disabled]) {
         assert.equal(f.enrollments, 0, 'the startup flag check still prevents enrollment');
         assert.equal(f.starts, 0);
         assert.equal(f.broadcasts, 1);
-        assert.deepEqual(f.channel.capabilitiesPayload(), { app_version: VERSION });
+        assert.deepEqual(f.channel.capabilitiesPayload(), { review_once_v1: true, app_version: VERSION });
     });
 }
 
@@ -88,7 +88,7 @@ await test('a running device starts and stops MQTT and updates its saved capabil
     rolloutManager.update(enabled);
     await f.channel.mqttLifecycle;
     assert.equal(f.starts, 1);
-    assert.deepEqual(f.capabilities.at(-1), { transport_mqtt_v1: true, app_version: VERSION });
+    assert.deepEqual(f.capabilities.at(-1), { transport_mqtt_v1: true, review_once_v1: true, app_version: VERSION });
 
     rolloutManager.update({ ...enabled, other: true });
     await f.channel.mqttLifecycle;
@@ -98,7 +98,7 @@ await test('a running device starts and stops MQTT and updates its saved capabil
     await f.channel.mqttLifecycle;
     assert.equal(f.stops, 1);
     assert.equal(f.channel.mqttReceiver, null);
-    assert.deepEqual(f.capabilities.at(-1), { app_version: VERSION });
+    assert.deepEqual(f.capabilities.at(-1), { review_once_v1: true, app_version: VERSION });
     assert.equal(f.channel.isReachable(), true, 'Broadcast remains reachable while MQTT is off');
 
     rolloutManager.update(enabled);
@@ -107,7 +107,7 @@ await test('a running device starts and stops MQTT and updates its saved capabil
     rolloutManager.update({});
     await f.channel.mqttLifecycle;
     assert.equal(f.stops, 2, 'removing the rollout also stops MQTT');
-    assert.deepEqual(f.capabilities.at(-1), { app_version: VERSION });
+    assert.deepEqual(f.capabilities.at(-1), { review_once_v1: true, app_version: VERSION });
     assert.equal(f.broadcasts, 1, 'MQTT changes do not restart Broadcast');
 });
 
@@ -130,7 +130,7 @@ await test('flag changes wait for enrollment and run start, stop and start in or
     await f.channel.mqttLifecycle;
     assert.equal(f.starts, 2);
     assert.deepEqual(f.capabilities.map(value => value.transport_mqtt_v1), [true, undefined, true]);
-    assert.deepEqual(f.capabilities.at(-1), { transport_mqtt_v1: true, app_version: VERSION });
+    assert.deepEqual(f.capabilities.at(-1), { transport_mqtt_v1: true, review_once_v1: true, app_version: VERSION });
 });
 
 await test('disabling waits for the broker startup to finish before stopping the receiver', async t => {
@@ -153,7 +153,7 @@ await test('disabling waits for the broker startup to finish before stopping the
         await f.channel.mqttLifecycle;
         assert.equal(stops, 1);
         assert.equal(f.channel.mqttReceiver, null);
-        assert.deepEqual(f.channel.capabilitiesPayload(), { app_version: VERSION });
+        assert.deepEqual(f.channel.capabilitiesPayload(), { review_once_v1: true, app_version: VERSION });
     } finally {
         release?.();
     }
@@ -171,7 +171,7 @@ await test('a failed startup releases the queue for the next flag change', async
     rolloutManager.update(enabled);
     await f.channel.mqttLifecycle;
     assert.equal(f.starts, 1);
-    assert.deepEqual(f.capabilities.at(-1), { transport_mqtt_v1: true, app_version: VERSION });
+    assert.deepEqual(f.capabilities.at(-1), { transport_mqtt_v1: true, review_once_v1: true, app_version: VERSION });
 });
 
 await test('a restored session can start MQTT while the previous session had a retry pending', async t => {
