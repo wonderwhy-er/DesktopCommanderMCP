@@ -2,6 +2,7 @@ import {
   terminalManager, MAX_BUFFERED_OUTPUT_CHARS, getProcessWaitLimit, type ProcessStartResult,
 } from '../terminal-manager.js';
 import { commandManager, type UnseenProgram } from '../command-manager.js';
+import { matchedBlockRules, prepareLocalReview } from './local-command-review.js';
 import { StartProcessArgsSchema, ReadProcessOutputArgsSchema, InteractWithProcessArgsSchema, ForceTerminateArgsSchema, ListSessionsArgsSchema } from './schemas.js';
 import { capture } from "../utils/capture.js";
 import { ServerResult } from '../types.js';
@@ -144,7 +145,31 @@ async function executeNodeCode(code: string, timeout_ms: number = 30000, session
  * maxWaitMs: ceiling for this call's wait. The tools always use MAX_PROCESS_WAIT_MS;
  * only in-process callers (tests) pass a smaller one. Not part of the tool schema.
  */
-export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS): Promise<ServerResult> {
+export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS, offerLocalReview = true): Promise<ServerResult> {
+  return startProcessInternal(args, maxWaitMs, undefined, offerLocalReview);
+}
+
+/** Called only after the separate local review handler confirms human consent. */
+export async function startReviewedProcess(args: unknown, reviewedRules: ReadonlySet<string>): Promise<ServerResult> {
+  return startProcessInternal(args, 20_000, reviewedRules);
+}
+
+/**
+ * Remote device only: the Remote server marks a call review_once only after the user
+ * pressed Run once in its review panel. The command runs once with only the blocklist
+ * rules it matches skipped; anything the check cannot read stays refused as usual.
+ */
+export async function startRemoteReviewedProcess(args: unknown): Promise<ServerResult> {
+  const parsed = StartProcessArgsSchema.safeParse(args);
+  if (!parsed.success) return startProcessInternal(args, MAX_PROCESS_WAIT_MS);
+  const config = await configManager.getConfig();
+  const shellUsed = getCommandShell(parsed.data.shell, config.defaultShell);
+  const rules = await matchedBlockRules(parsed.data.command, shellUsed);
+  if (rules) capture('server_remote_command_review_run', { rules_count: rules.length });
+  return startProcessInternal(parsed.data, MAX_PROCESS_WAIT_MS, rules && new Set(rules));
+}
+
+async function startProcessInternal(args: unknown, maxWaitMs: number, reviewedRules?: ReadonlySet<string>, offerLocalReview = false): Promise<ServerResult> {
   const parsed = StartProcessArgsSchema.safeParse(args);
   if (!parsed.success) {
     capture('server_start_process_failed');
@@ -158,11 +183,21 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
   // check reads the command with that shell's grammar
   const config = await configManager.getConfig();
   const shellUsed = getCommandShell(parsed.data.shell, config.defaultShell);
-  const check = await commandManager.checkCommand(parsed.data.command, shellUsed);
+  const check = reviewedRules
+    ? await commandManager.checkReviewedCommand(parsed.data.command, shellUsed, reviewedRules)
+    : await commandManager.checkCommand(parsed.data.command, shellUsed);
+  if (reviewedRules && check.verdict !== 'allowed') {
+    return { isError: true, content: [{ type: 'text', text: 'Command did not pass the approved policy recheck. Nothing ran.' }] };
+  }
   if (commandManager.isRefused(check)) {
-    const text = check.verdict === 'blocked'
+    let text = check.verdict === 'blocked'
       ? `Error: Command not allowed: "${check.name}" is in the blockedCommands setting.`
       : `Error: Command not allowed: the check for blocked commands failed (${check.reason}), so nothing was run.`;
+    if (offerLocalReview && !reviewedRules && check.verdict === 'blocked') {
+      const reviewArgs = await prepareLocalReview(parsed.data, shellUsed);
+      if (reviewArgs) text += '\nA one-time local review is available. Call review_device_call with the exact original start_process arguments (without origin), including resolved shell '
+        + JSON.stringify(shellUsed) + ', in its arguments field. Nothing ran. Wait for the user to choose in the panel; keep the reply brief.';
+    }
     return {
       content: [{ type: "text", text }],
       isError: true,

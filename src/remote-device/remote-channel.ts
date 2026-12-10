@@ -1012,7 +1012,9 @@ export class RemoteChannel {
     private capabilitiesPayload(): Record<string, any> {
         return { 
             ...(this.mqttReady ? { transport_mqtt_v1: true } : {}),
-            app_version: VERSION 
+            // Runs a start_process call marked review_once with its blocklist rules skipped.
+            review_once_v1: true,
+            app_version: VERSION
         };
     }
 
