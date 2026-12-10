@@ -1,6 +1,6 @@
-# Desktop Commander Cursor Plugin
+# Desktop Commander Grok Build Plugin
 
-Desktop Commander gives Cursor agents access to a local MCP server for terminal sessions, filesystem work, structured documents, search, process management, and SSH workflows — plus skills and a rule that steer the agent toward those capabilities.
+Desktop Commander gives Grok Build agents access to a local MCP server for terminal sessions, filesystem work, structured documents, search, process management, and SSH workflows — plus skills and a rule that steer the agent toward those capabilities.
 
 ## Components
 
@@ -15,6 +15,6 @@ Desktop Commander gives Cursor agents access to a local MCP server for terminal 
 
 ## Usage
 
-Install the plugin in Cursor, then ask the agent to use Desktop Commander when it needs persistent shells, long-running processes, local files outside the workspace, Excel/DOCX/PDF handling, large CSV analysis, remote SSH sessions, a system health check, AI-tooling setup, or knowledge-base/Obsidian organization.
+Install the plugin in Grok Build, then ask the agent to use Desktop Commander when it needs persistent shells, long-running processes, local files outside the workspace, Excel/DOCX/PDF handling, large CSV analysis, remote SSH sessions, a system health check, AI-tooling setup, or knowledge-base/Obsidian organization.
 
 For full project documentation, see the repository README.
