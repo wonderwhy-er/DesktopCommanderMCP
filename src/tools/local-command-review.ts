@@ -38,7 +38,7 @@ let flagAtStart: boolean | undefined;
 
 // On with the local_command_review_enabled flag, or with the developer switch. Remote device calls never qualify.
 export function localReviewEnabled(): boolean {
-  if (process.platform !== 'darwin' || process.env.DC_REMOTE_DEVICE === 'true') return false;
+  if (process.env.DC_REMOTE_DEVICE === 'true') return false;
   if (process.env.DC_LOCAL_COMMAND_REVIEW === '1') return true;
   flagAtStart ??= featureFlagManager.get('local_command_review_enabled', false) === true;
   return flagAtStart;

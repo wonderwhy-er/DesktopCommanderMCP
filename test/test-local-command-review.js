@@ -19,7 +19,7 @@ const codeOf = result => result._meta?.[APPROVAL_META_KEY];
 
 export default async function runTests() {
   if (!isTestHome()) return skip('Run through the isolated test runner.');
-  if (process.platform !== 'darwin') return skip('Local command review is currently scoped to macOS.');
+  if (process.platform === 'win32') return skip('The test commands use /bin/bash.');
   let executions = 0;
   const execute = async (stored, rules) => {
     executions++;
