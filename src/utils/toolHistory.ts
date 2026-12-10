@@ -292,52 +292,6 @@ class ToolHistory {
   }
 
   /**
-   * Flush completed review results before the UI tells the model to read
-   * them. Claude can use different MCP processes for the model and widget.
-   * Reuse the existing bounded local history; this is not approval state.
-   */
-  async flushPendingCalls(): Promise<void> {
-    await this.flushToDisk();
-  }
-
-  private sharedRecentCalls(): ToolCallRecord[] {
-    try {
-      // Read only the bounded tail, never trim the file on the read path.
-      const fd = fs.openSync(this.historyFile, 'r');
-      let text: string;
-      let offset: number;
-      try {
-        const size = fs.fstatSync(fd).size;
-        offset = Math.max(0, size - this.MAX_HISTORY_FILE_SIZE_BYTES);
-        const bytes = Buffer.alloc(size - offset);
-        const n = fs.readSync(fd, bytes, 0, bytes.length, offset);
-        text = bytes.subarray(0, n).toString('utf8');
-      } finally {
-        fs.closeSync(fd);
-      }
-      const lines = text.split('\n');
-      if (offset > 0) lines.shift();
-      const records: ToolCallRecord[] = [];
-      for (const line of lines.slice(-this.MAX_ENTRIES - 1)) {
-        try {
-          const record = JSON.parse(line) as ToolCallRecord;
-          if (record && typeof record.timestamp === 'string' && typeof record.toolName === 'string' && record.output) {
-            records.push({ ...record, output: this.capOutput(record.output) });
-          }
-        } catch { /* ignore partial/invalid JSONL records */ }
-      }
-      // Merge with calls not yet flushed by this process, without duplicates.
-      const unique = new Map<string, ToolCallRecord>();
-      for (const record of [...records, ...this.history]) {
-        unique.set(JSON.stringify(record), record);
-      }
-      return [...unique.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp)).slice(-this.MAX_ENTRIES);
-    } catch {
-      return [...this.history];
-    }
-  }
-
-  /**
    * Get recent tool calls with filters
    */
   getRecentCalls(options: {
@@ -345,9 +299,7 @@ class ToolHistory {
     toolName?: string;
     since?: string;
   }): ToolCallRecord[] {
-    let results = options.toolName === 'approve_reviewed_call'
-      ? this.sharedRecentCalls()
-      : [...this.history];
+    let results = [...this.history];
 
     // Filter by tool name
     if (options.toolName) {

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -1208,8 +1207,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
         if (request.params.name === REVIEW_TOOL) return reviewDeviceCall(args);
         if (request.params.name === PREPARE_TOOL) return prepareReviewedCall(args);
 
-        // Review execution returns early from the regular dispatcher. Record its
-        // real result, keyed by command and never by the code, so the model can recover it.
+        // Review execution returns early from the regular dispatcher, so it is recorded
+        // in history here, with its command and never with the code.
         const started = Date.now();
         let reviewed: Record<string, unknown> | undefined;
         const result = await approveReviewedCall(args, (stored, rules) => {
@@ -1221,10 +1220,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
         const { _meta: _private, ...publicResult } = clean;
         const recorded = {
             ...publicResult,
-            structuredContent: { review_executed: true, review_result_id: randomUUID() },
+            structuredContent: { review_executed: true },
         };
         toolHistory.addCall(APPROVE_TOOL, reviewed, recorded, Date.now() - started);
-        await toolHistory.flushPendingCalls();
         return recorded;
     }
     // Calls fired programmatically by the widget UIs (file preview, config

@@ -110,7 +110,7 @@ export default async function runTests() {
     console.log('✓ a policy change between prepare and run refuses the run');
 
     const client = await connectPanelClient('review-test-local', { ...process.env });
-    const observer = await connectPanelClient('review-test-model-history', { ...process.env });
+    const observer = await connectPanelClient('review-test-other-process', { ...process.env });
     try {
       const tools = (await client.listTools()).tools;
       const review = tools.find(t => t.name === REVIEW_TOOL);
@@ -136,9 +136,8 @@ export default async function runTests() {
       const ran = await client.callTool({ name: APPROVE_TOOL, arguments: { approval: code } });
       assert(!ran.isError && ran.structuredContent.review_executed === true, answerText(ran));
       assert(answerText(ran).includes('review-ok'));
-      const history = await observer.callTool({ name: 'get_recent_tool_calls', arguments: { toolName: APPROVE_TOOL, maxResults: 50 } });
-      assert(answerText(history).includes(ran.structuredContent.review_result_id), answerText(history));
-      assert(!answerText(history).includes(code));
+      const history = await client.callTool({ name: 'get_recent_tool_calls', arguments: { toolName: APPROVE_TOOL, maxResults: 50 } });
+      assert(answerText(history).includes(args.command) && !answerText(history).includes(code), answerText(history));
       assert((await client.callTool({ name: APPROVE_TOOL, arguments: { approval: code } })).isError);
       assert((await client.callTool({ name: 'start_process', arguments: { ...args, origin: 'ui' } })).isError);
       const remoteMarked = await client.callTool({ name: 'start_process', arguments: args, _meta: { remote: true } });
