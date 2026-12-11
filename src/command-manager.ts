@@ -38,6 +38,13 @@ export type DetailedCommandCheck =
   | (Extract<CommandCheck, { verdict: 'blocked' }> & { detectedExecutable: string; reader: ShellType })
   | (Extract<CommandCheck, { verdict: 'failed' }> & { failureCategory: CommandCheckFailureCategory; reader: ShellType });
 
+/** A check's answer without the diagnostics only start_process telemetry uses */
+function withoutDiagnostics(check: DetailedCommandCheck): CommandCheck {
+  if (check.verdict === 'blocked') return { verdict: 'blocked', name: check.name };
+  if (check.verdict === 'failed') return { verdict: 'failed', reason: check.reason };
+  return check;
+}
+
 /** Something in a command that hides the program it runs from the check */
 export interface UnseenProgram {
   /** What hides it, as the shell reads it (in PowerShell, an alias's target): "eval", "Invoke-Expression", "$tool" or "deploy.sh" */
@@ -415,18 +422,19 @@ class CommandManager {
     async checkCommand(
         command: string, shell: string, options: CommandReadOptions = {}
     ): Promise<CommandCheck> {
-        const check = await this.checkCommandDetailed(command, shell, options);
-        // Keep the existing result contract for other consumers.
-        if (check.verdict === 'blocked') return { verdict: 'blocked', name: check.name };
-        if (check.verdict === 'failed') return { verdict: 'failed', reason: check.reason };
-        return check;
+        return withoutDiagnostics(await this.checkCommandDetailed(command, shell, options));
+    }
+
+    /** Internal policy review: continue inspecting all other commands and nested shells. */
+    async checkReviewedCommand(command: string, shell: string, reviewedRules: ReadonlySet<string>): Promise<CommandCheck> {
+        return withoutDiagnostics(await this.checkCommandDetailed(command, shell, {}, reviewedRules));
     }
 
     /** Same enforcement decision, with internal diagnostics for start_process. */
     checkCommandDetailed(
-        command: string, shell: string, options: CommandReadOptions = {}
+        command: string, shell: string, options: CommandReadOptions = {}, reviewedRules: ReadonlySet<string> = new Set()
     ): Promise<DetailedCommandCheck> {
-        return this.checkText(command, shell, new Map(), options);
+        return this.checkText(command, shell, new Map(), options, reviewedRules);
     }
 
     /**
@@ -436,21 +444,21 @@ class CommandManager {
      * this the work doubled with each pair.
      */
     private checkText(command: string, shell: string, checked: Map<string, Promise<DetailedCommandCheck>>,
-                      options: CommandReadOptions): Promise<DetailedCommandCheck> {
+                      options: CommandReadOptions, reviewedRules: ReadonlySet<string>): Promise<DetailedCommandCheck> {
         const optionsForShell: Required<CommandReadOptions> = {
             cmdDelayedExpansion: getShellType(shell) === 'cmd' ? options.cmdDelayedExpansion ?? 'unknown' : 'unknown',
         };
         const key = `${shell}\0${optionsForShell.cmdDelayedExpansion}\0${command}`;
         let check = checked.get(key);
         if (check === undefined) {
-            check = this.checkOnce(command, shell, checked, optionsForShell);
+            check = this.checkOnce(command, shell, checked, optionsForShell, reviewedRules);
             checked.set(key, check);
         }
         return check;
     }
 
     private async checkOnce(command: string, shell: string, checked: Map<string, Promise<DetailedCommandCheck>>,
-                            options: Required<CommandReadOptions>): Promise<DetailedCommandCheck> {
+                            options: Required<CommandReadOptions>, reviewedRules: ReadonlySet<string>): Promise<DetailedCommandCheck> {
         const shellType = getShellType(shell);
         let failureCategory: CommandCheckFailureCategory = 'config_error';
         try {
@@ -475,7 +483,8 @@ class CommandManager {
                 // A name known only at run time ($tool) names no program the list could match
                 if (found.nameAtRunTime) continue;
                 const program = programName(found.name, shellType);
-                const entry = entries.find((candidate) => programName(candidate, shellType) === program);
+                const entry = entries.find((candidate) =>
+                    !reviewedRules.has(candidate) && programName(candidate, shellType) === program);
                 if (entry !== undefined) return { verdict: 'blocked', name: entry, detectedExecutable: program, reader: shellType };
             }
             const unseen: UnseenProgram[] = [];
@@ -504,7 +513,7 @@ class CommandManager {
                     const inner: DetailedCommandCheck = reader === undefined
                         ? { verdict: 'failed', reason: `${runs} isn't installed here, so the command given to it can't be read`,
                             failureCategory: 'shell_unavailable', reader: getShellType(runs) }
-                        : await this.checkText(text, reader, checked, { cmdDelayedExpansion: innerMode });
+                        : await this.checkText(text, reader, checked, { cmdDelayedExpansion: innerMode }, reviewedRules);
                     if (inner.verdict === 'blocked') return inner;
                     if (inner.verdict === 'failed') unreadable ??= inner;
                     if (inner.verdict === 'unseen') unseen.push(...inner.unseen);

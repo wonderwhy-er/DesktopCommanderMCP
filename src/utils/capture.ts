@@ -465,6 +465,11 @@ export const buildEventProperties = async (properties?: any) => {
     if (sawOnboardingPage !== undefined) {
         clientContext.saw_onboarding_page = sawOnboardingPage;
     }
+    // Welcome login test group, so activation compares without a join
+    const welcomeLoginGroup = await configManager.getValue('abTest_WelcomeLogin');
+    if (welcomeLoginGroup !== undefined) {
+        clientContext.ab_welcome_login = welcomeLoginGroup;
+    }
 
     const sanitizedProperties = sanitizeEventProperties(properties, await knownEventPaths());
 

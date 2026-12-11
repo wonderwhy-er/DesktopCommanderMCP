@@ -312,8 +312,8 @@ export class TerminalManager {
         forwardProcessError(pendingProcessError);
       }
 
-      childProcess.stdout.on('data', (data: any) => {
-        const text = data.toString();
+      // Decode each pipe separately so a UTF-8 character can span multiple chunks.
+      childProcess.stdout.setEncoding('utf8').on('data', (text: string) => {
         const now = Date.now();
 
         if (!firstOutputTime) firstOutputTime = now;
@@ -356,8 +356,7 @@ export class TerminalManager {
         }
       });
 
-      childProcess.stderr.on('data', (data: any) => {
-        const text = data.toString();
+      childProcess.stderr.setEncoding('utf8').on('data', (text: string) => {
         const now = Date.now();
 
         if (!firstOutputTime) firstOutputTime = now;

@@ -118,6 +118,30 @@ async function testOpenLineReturnedOnlyWhenChanged() {
   }
 }
 
+async function testSplitUtf8IsPreserved() {
+  const trigger = newTrigger();
+  const { pid } = await start(fixture('split-utf8', trigger), 1_000);
+  const readTail = async () => text(await readProcessOutput({ pid, offset: -10 }));
+  let output;
+  try {
+    await waitUntil(async () => {
+      output = await readTail();
+      return output.includes('stdout-start') && output.includes('stderr-start');
+    }, EVENT_DEADLINE_MS, 'both pipes write the first fragments');
+    check(!output.includes('�'), `incomplete UTF-8 should stay buffered, got: ${JSON.stringify(output)}`);
+    pull(trigger);
+
+    await waitUntil(async () => {
+      output = await readTail();
+      return output.includes('stdout-end') && output.includes('stderr-end');
+    }, EVENT_DEADLINE_MS, 'both pipes write the final fragments');
+    check(output.includes('🙂') && output.includes('🚀') && !output.includes('�'),
+      `completed UTF-8 should be readable on both pipes, got: ${JSON.stringify(output)}`);
+  } finally {
+    await forceTerminate({ pid });
+  }
+}
+
 async function testEveryExitIsFinished() {
   for (const command of [`node -e "process.exit(3)"`, `node -e "console.log('hi')"`]) {
     const { pid, reply, status } = await start(command, EVENT_DEADLINE_MS);
@@ -240,6 +264,7 @@ const CASES = [
   ['output written after the exit is readable', testOutputAfterExitIsReadable],
   ['a read after the exit moves forward', testSecondReadMovesForward],
   ['an unfinished line is returned again only when it changed', testOpenLineReturnedOnlyWhenChanged],
+  ['split UTF-8 stays whole on stdout and stderr', testSplitUtf8IsPreserved],
   ['every exit is reported as finished', testEveryExitIsFinished],
   ['"Error:" in the output of a running process is not an exit', testErrorTextIsNotAnExit],
   ['interact_with_process returns when the process exits', testInteractEndsWhenTheProcessExits],
