@@ -11,7 +11,7 @@ import {
     type FileResult,
     type MultiFileResult
 } from '../tools/filesystem.js';
-import type { ReadOptions } from '../utils/files/base.js';
+import type { ReadOptions, ImageRegion } from '../utils/files/base.js';
 import { TextFileHandler } from '../utils/files/text.js';
 
 import { ServerResult } from '../types.js';
@@ -97,6 +97,27 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
         const defaultLimit = config.fileReadLineLimit ?? 1000;
         const lengthGiven = (args as { length?: unknown }).length !== undefined;
 
+        const representation = parsed.options?.imageRepresentation;
+        if (representation !== undefined && representation !== 'auto' && representation !== 'original') {
+            return createErrorResponse('options.imageRepresentation must be auto or original');
+        }
+
+        const remoteLocalRead = process.env.DC_REMOTE_DEVICE === 'true' && !parsed.isUrl;
+        const requestedRegion = parsed.options?.imageRegion;
+        let imageRegion: ImageRegion | undefined;
+        if (requestedRegion !== undefined) {
+            if (!remoteLocalRead || representation === 'original' ||
+                !requestedRegion || typeof requestedRegion !== 'object' ||
+                Array.isArray(requestedRegion) ||
+                !['left', 'top', 'width', 'height'].every(key => Number.isSafeInteger(requestedRegion[key])) ||
+                requestedRegion.left < 0 || requestedRegion.top < 0 ||
+                requestedRegion.width < 1 || requestedRegion.height < 1 ||
+                requestedRegion.width > 2048 || requestedRegion.height > 2048) {
+                return createErrorResponse('options.imageRegion requires a Remote local image, no original mode, and integer left/top >= 0 and width/height in 1..2048.');
+            }
+            imageRegion = { left: requestedRegion.left, top: requestedRegion.top, width: requestedRegion.width, height: requestedRegion.height };
+        }
+
         // The sheet goes as given: the Excel handler knows the sheet names, so it
         // decides whether "2024" is an index or a sheet named 2024
         const options: ReadOptions = {
@@ -107,7 +128,11 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
             range: parsed.range,
             // The preview widget draws an SVG as an image (ui/file-preview/src/image-preview.ts);
             // everyone else reads it as the text it is
-            svgAsImage: parsed.origin === 'ui'
+            svgAsImage: parsed.origin === 'ui',
+            remoteImageMode: remoteLocalRead
+                ? (representation === 'original' ? 'original' : 'auto')
+                : undefined,
+            imageRegion,
         };
 
         // Resolve to absolute path for local files (not URLs) so "Open in folder" works
@@ -116,6 +141,10 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
             : resolveAbsolutePath(parsed.path);
 
         const fileResult = await readFile(parsed.path, options);
+
+        if (imageRegion && !fileResult.metadata?.imagePreview?.region) {
+            return createErrorResponse('options.imageRegion is only supported for static PNG, JPEG or WebP images.');
+        }
 
         // Handle PDF files
         if (fileResult.metadata?.isPdf) {
@@ -162,13 +191,18 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
             const imageData = typeof fileResult.content === 'string'
                 ? fileResult.content
                 : fileResult.content.toString('base64');
-            const imageSummary = `Image file: ${parsed.path} (${fileResult.mimeType})\n`;
+            const preview = fileResult.metadata.imagePreview;
+            const imageSummary = `Image file: ${parsed.path} (${fileResult.mimeType})\n` +
+                (preview ? (preview.region
+                    ? `Remote preview only: unscaled PNG crop at left=${preview.region.left}, top=${preview.region.top}, ${preview.width}×${preview.height} px; full display-oriented image ${preview.originalWidth}×${preview.originalHeight} px. Original file unchanged.\n`
+                    : `Remote preview only: ${preview.width}×${preview.height} px, original display-oriented image ${preview.originalWidth}×${preview.originalHeight} px; re-encoded/resized, original file unchanged.\n`) : '');
             const imageStructuredContent = {
                 fileName: path.basename(resolvedFilePath),
                 filePath: resolvedFilePath,
                 fileType: 'image' as const,
                 ...await getDefaultEditorMetadata(resolvedFilePath),
                 mimeType: fileResult.mimeType,
+                ...(preview ? { imagePreview: true } : {}),
             };
             // Widget pull (origin: 'ui'): return the base64 in a TEXT block, never
             // an image block. An image content block makes the host inline-vision-

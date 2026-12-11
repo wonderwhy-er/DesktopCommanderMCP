@@ -92,9 +92,15 @@ export interface ReadOptions {
     /** Read an SVG as an image (base64), as the file preview widget draws it; otherwise it is text */
     svgAsImage?: boolean;
 
+    /** Remote single-image response policy; absent for ordinary local reads. */
+    remoteImageMode?: 'auto' | 'original';
+    imageRegion?: ImageRegion;
+
     /** Optional AbortSignal to cancel an in-flight read (frees fd/thread on timeout). */
     signal?: AbortSignal;
 }
+
+export interface ImageRegion { left: number; top: number; width: number; height: number }
 
 /**
  * Result from reading a file
@@ -116,6 +122,7 @@ export interface FileResult {
 export interface FileMetadata {
     /** For images */
     isImage?: boolean;
+    imagePreview?: { originalWidth: number; originalHeight: number; width: number; height: number; region?: ImageRegion };
 
     /** For directories (read_file fallback to listDirectory) */
     isDirectory?: boolean;

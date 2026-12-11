@@ -425,6 +425,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                           * range uses FROM:TO format (e.g., "A1:D100", "C1:C1", "B2:B50")
                           * offset/length work as row pagination (optional fallback)
                         - Images (PNG, JPEG, GIF, WebP): Base64 encoded viewable content
+                          * Remote local image reads may return a labelled preview for oversized static PNG/JPEG/WebP files.
+                          * options.imageRepresentation: "original" disables preview conversion; oversized originals return a recoverable error.
+                          * options.imageRegion: {left, top, width, height} reads an unscaled PNG crop in display-oriented pixel coordinates (max 2048 per side). Remote static local images only.
                         - PDF: Extracts text content as markdown with page structure
                           * offset/length work as page pagination (0-based)
                           * Includes embedded images when available
