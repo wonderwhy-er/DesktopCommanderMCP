@@ -1,5 +1,6 @@
 import { LazyPackage } from '../../utils/lazy-package.js';
 import { closePdfDocument } from './utils.js';
+import { pdfBlockBytes, pdfImageBlock } from './response-budget.js';
 
 export interface ImageInfo {
     /** Object ID within PDF */
@@ -30,6 +31,13 @@ export interface ImageCompressionOptions {
     maxDimension?: number;
 }
 
+/** Internal budget for an ordered, complete prefix of pages. */
+export interface ImageExtractionBudget {
+    remainingBytes: number;
+    textBytes: ReadonlyMap<number, number>;
+    signal?: AbortSignal;
+}
+
 // import(): unpdf is an ES module only. If it fails, Node keeps it failed until a restart.
 export const unpdfPackage = new LazyPackage('unpdf', 'PDF reading support', () => import('unpdf'), true);
 
@@ -43,7 +51,8 @@ export const unpdfPackage = new LazyPackage('unpdf', 'PDF reading support', () =
 export async function extractImagesFromPdf(
     pdfBuffer: Uint8Array,
     pageNumbers?: number[],
-    compressionOptions: ImageCompressionOptions = {}
+    compressionOptions: ImageCompressionOptions = {},
+    budget?: ImageExtractionBudget
 ): Promise<Record<number, ImageInfo[]>> {
     const { getDocumentProxy, extractImages } = await unpdfPackage.load();
     const pdfDocument = await getDocumentProxy(pdfBuffer);
@@ -52,71 +61,74 @@ export async function extractImagesFromPdf(
 
     const pageResults: Record<number, ImageInfo[]> = {};
 
-    try {
-        // Process pages in parallel batches for better performance
-        const batchSize = 5; // Process 5 pages at a time
-        const batches: number[][] = [];
-        for (let i = 0; i < pagesToProcess.length; i += batchSize) {
-            batches.push(pagesToProcess.slice(i, i + batchSize));
+    const extractPage = async (pageNum: number, imageBudget?: number) => {
+        let bytes = 0;
+        const images: ImageInfo[] = [];
+        budget?.signal?.throwIfAborted();
+        if (pageNum < 1 || pageNum > pdfDocument.numPages) {
+            return { pageNum, images, bytes, complete: true };
         }
-
-        for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
-            const batch = batches[batchIndex];
-
-            const batchPromises = batch.map(async (pageNum) => {
-                if (pageNum < 1 || pageNum > pdfDocument.numPages) {
-                    return { pageNum, images: [] };
-                }
-
+        try {
+            const extractedImages = await extractImages(pdfDocument, pageNum);
+            for (let index = 0; index < extractedImages.length; index++) {
+                budget?.signal?.throwIfAborted();
+                const img = extractedImages[index];
                 try {
-                    // Use unpdf's built-in extractImages
-                    const extractedImages = await extractImages(pdfDocument, pageNum);
-
-                    const pageImages: ImageInfo[] = [];
-
-                    for (let index = 0; index < extractedImages.length; index++) {
-                        const img = extractedImages[index];
-                        const originalSize = img.data.length;
-
-                        try {
-                            const compressionResult = await convertRawImageToBase64(
-                                img.data,
-                                img.width,
-                                img.height,
-                                img.channels,
-                                compressionOptions
-                            );
-
-                            if (compressionResult) {
-                                pageImages.push({
-                                    objId: index, // Use index as objId since unpdf doesn't provide original objId
-                                    width: img.width,
-                                    height: img.height,
-                                    data: compressionResult.data,
-                                    mimeType: compressionResult.mimeType,
-                                    originalSize,
-                                    compressedSize: Math.round(compressionResult.data.length * 0.75) // Approximate base64 overhead
-                                });
-                            }
-                        } catch (err) {
-                            // Ignore conversion errors as requested
-                            console.warn(`Failed to convert image ${index} on page ${pageNum}:`, err instanceof Error ? err.message : String(err));
+                    const converted = await convertRawImageToBase64(
+                        img.data, img.width, img.height, img.channels, compressionOptions
+                    );
+                    budget?.signal?.throwIfAborted();
+                    if (!converted) continue;
+                    const image = {
+                        objId: index, width: img.width, height: img.height,
+                        data: converted.data, mimeType: converted.mimeType,
+                        originalSize: img.data.length,
+                        compressedSize: Math.round(converted.data.length * 0.75)
+                    };
+                    if (imageBudget !== undefined) {
+                        bytes += pdfBlockBytes(pdfImageBlock(image));
+                        if (bytes > imageBudget) {
+                            // A page is atomic: discard the incomplete candidate
+                            // and do not convert the remaining images.
+                            return { pageNum, images: [], bytes: 0, complete: false };
                         }
                     }
-
-                    return { pageNum, images: pageImages };
+                    images.push(image);
                 } catch (error) {
-                    console.warn(`Failed to extract images from page ${pageNum}:`, error instanceof Error ? error.message : String(error));
-                    return { pageNum, images: [] };
+                    budget?.signal?.throwIfAborted();
+                    // Preserve existing best-effort handling of decode failures.
+                    console.warn(`Failed to convert image ${index} on page ${pageNum}:`, error instanceof Error ? error.message : String(error));
                 }
-            });
+            }
+        } catch (error) {
+            budget?.signal?.throwIfAborted();
+            console.warn(`Failed to extract images from page ${pageNum}:`, error instanceof Error ? error.message : String(error));
+            return { pageNum, images: [], bytes: 0, complete: true };
+        }
+        return { pageNum, images, bytes, complete: true };
+    };
 
-            // Wait for the current batch to complete
-            const batchResults = await Promise.all(batchPromises);
-
-            // Store results
-            for (const { pageNum, images } of batchResults) {
-                pageResults[pageNum] = images;
+    try {
+        if (budget) {
+            // Ordered, sequential processing prevents later page conversions
+            // from accumulating after the response budget has been exhausted.
+            let remaining = budget.remainingBytes;
+            for (const pageNum of pagesToProcess) {
+                budget.signal?.throwIfAborted();
+                const textBytes = budget.textBytes.get(pageNum);
+                if (textBytes === undefined || textBytes > remaining) break;
+                const page = await extractPage(pageNum, remaining - textBytes);
+                if (!page.complete) break;
+                pageResults[pageNum] = page.images;
+                remaining -= textBytes + page.bytes;
+            }
+        } else {
+            // Preserve parallel extraction for existing unbounded callers.
+            const batchSize = 5;
+            for (let i = 0; i < pagesToProcess.length; i += batchSize) {
+                const results = await Promise.all(pagesToProcess.slice(i, i + batchSize)
+                    .map(pageNum => extractPage(pageNum)));
+                for (const page of results) pageResults[page.pageNum] = page.images;
             }
         }
     } finally {

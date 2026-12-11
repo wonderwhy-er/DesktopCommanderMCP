@@ -3,6 +3,7 @@ import { createRequire } from 'module';
 import { LazyPackage } from '../../../utils/lazy-package.js';
 import { closePdfDocument, generatePageNumbers } from '../utils.js';
 import { extractImagesFromPdf, ImageInfo } from '../extract-images.js';
+import { pdfBlockBytes, pdfTextBlock, type PdfReadPolicy, type PdfContinuation } from '../response-budget.js';
 const require = createRequire(import.meta.url);
 
 /** What @opendocsg/pdf2md's parse() returns: its modules are loaded untyped, with require() */
@@ -40,6 +41,7 @@ export interface PdfPageItem {
 export interface PdfParseResult {
     pages: PdfPageItem[];
     metadata: PdfMetadata;
+    continuation?: PdfContinuation;
 }
 
 
@@ -73,13 +75,15 @@ export type PageRange = {
  * a range that selects no pages (offset past the last page, length 0) extracts none.
  * @returns A Promise that resolves to a PdfParseResult object containing the parsed data.
  */
-export async function pdf2md(pdfBuffer: Uint8Array, pageNumbers: number[] | PageRange = []): Promise<PdfParseResult> {
+export async function pdf2md(pdfBuffer: Uint8Array, pageNumbers: number[] | PageRange = [], policy: PdfReadPolicy = {}): Promise<PdfParseResult> {
     const { parse, makeTransformations, transform } = pdf2mdPackage.load();
 
+    policy.signal?.throwIfAborted();
     const result = await parse(pdfBuffer);
     const { fonts, pages, pdfDocument } = result;
 
     try {
+        policy.signal?.throwIfAborted();
         // Calculate which pages to process
         const allPages = Array.isArray(pageNumbers) && pageNumbers.length === 0;
         const filterPageNumbers = Array.isArray(pageNumbers) ?
@@ -98,22 +102,50 @@ export async function pdf2md(pdfBuffer: Uint8Array, pageNumbers: number[] | Page
         const transformations = makeTransformations(fonts.map);
         const parseResult = transform(pagesToProcess, transformations);
 
-        // Extract images
-        const imagesByPage = await extractImagesFromPdf(pdfBuffer, pageNumberMap, { format: 'webp', quality: 85 });
+        const candidates: PdfPageItem[] = parseResult.pages.map((page: any, index: number) => ({
+            pageNumber: pageNumberMap[index],
+            text: page.items.join('\n') + '\n',
+            images: [],
+        }));
+        let processedPages = candidates;
+        const textBytes = policy.pageBudget !== undefined
+            ? new Map(candidates.map(page => [page.pageNumber, pdfBlockBytes(pdfTextBlock(page))]))
+            : undefined;
 
-        // Create pages without images for now
-        const processedPages: PdfPageItem[] = parseResult.pages.map((page: any, index: number) => {
-            const pageNumber = pageNumberMap[index];
-            return {
-                pageNumber,
-                text: page.items.join('\n') + '\n',
-                images: imagesByPage[pageNumber] || [],
-            };
-        });
-
-        const metadata = extractMetadata(result);
-
-        return { pages: processedPages, metadata };
+        if (policy.includeImages !== false && candidates.length > 0) {
+            const imagesByPage = await extractImagesFromPdf(pdfBuffer, pageNumberMap,
+                { format: 'webp', quality: 85 },
+                textBytes && policy.pageBudget !== undefined
+                    ? { remainingBytes: policy.pageBudget, textBytes, signal: policy.signal }
+                    : undefined);
+            if (textBytes) {
+                // In bounded mode only complete accepted pages have entries.
+                const firstExcluded = candidates.findIndex(page => !Object.prototype.hasOwnProperty.call(imagesByPage, page.pageNumber));
+                processedPages = firstExcluded < 0 ? candidates : candidates.slice(0, firstExcluded);
+            }
+            for (const page of processedPages) page.images = imagesByPage[page.pageNumber] || [];
+        } else if (textBytes && policy.pageBudget !== undefined) {
+            let remaining = policy.pageBudget;
+            let count = 0;
+            for (const page of candidates) {
+                policy.signal?.throwIfAborted();
+                const bytes = textBytes.get(page.pageNumber)!;
+                if (bytes > remaining) break;
+                remaining -= bytes;
+                count++;
+            }
+            processedPages = candidates.slice(0, count);
+        }
+        policy.signal?.throwIfAborted();
+        const next = candidates[processedPages.length];
+        return {
+            pages: processedPages,
+            metadata: extractMetadata(result),
+            ...(next ? { continuation: {
+                nextOffset: next.pageNumber - 1,
+                remainingPages: candidates.length - processedPages.length,
+            } } : {}),
+        };
     } finally {
         if (pdfDocument) {
             try {
