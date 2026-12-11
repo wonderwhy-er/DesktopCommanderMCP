@@ -13,7 +13,6 @@ import {
     type CallToolRequest,
     type InitializeRequest,
 } from "@modelcontextprotocol/sdk/types.js";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import { getSystemInfo, getOSSpecificGuidance, getPathGuidance, getDevelopmentToolGuidance } from './utils/system-info.js';
 
 // Get system information once at startup
@@ -58,6 +57,7 @@ import {
     GetRecentToolCallsArgsSchema,
     WritePdfArgsSchema,
     toolArgSchemas,
+    toToolInputSchema,
 } from './tools/schemas.js';
 import {
     detectUnsupportedParams,
@@ -348,7 +348,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         - version (version of the DesktopCommander)
                         - systemInfo (operating system and environment details)
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(GetConfigArgsSchema),
+                inputSchema: toToolInputSchema(GetConfigArgsSchema),
                 _meta: buildUiToolMeta(CONFIG_EDITOR_RESOURCE_URI, true, showMcpUiPreviews),
                 annotations: {
                     title: "Get Configuration",
@@ -377,7 +377,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         to the entire file system, regardless of the operating system.
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(SetConfigValueArgsSchema),
+                inputSchema: toToolInputSchema(SetConfigValueArgsSchema),
                 annotations: {
                     title: "Set Configuration Value",
                     readOnlyHint: false,
@@ -443,7 +443,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(ReadFileArgsSchema),
+                inputSchema: toToolInputSchema(ReadFileArgsSchema),
                 _meta: buildUiToolMeta(FILE_PREVIEW_RESOURCE_URI, true, showMcpUiPreviews),
                 annotations: {
                     title: "Read File or URL",
@@ -466,7 +466,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(ReadMultipleFilesArgsSchema),
+                inputSchema: toToolInputSchema(ReadMultipleFilesArgsSchema),
                 annotations: {
                     title: "Read Multiple Files",
                     readOnlyHint: true,
@@ -497,7 +497,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(WriteFileArgsSchema),
+                inputSchema: toToolInputSchema(WriteFileArgsSchema),
                 _meta: buildUiToolMeta(FILE_PREVIEW_RESOURCE_URI, true, showMcpUiPreviews),
                 annotations: {
                     title: "Write File",
@@ -559,7 +559,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(WritePdfArgsSchema),
+                inputSchema: toToolInputSchema(WritePdfArgsSchema),
                 annotations: {
                     title: "Write/Modify PDF",
                     readOnlyHint: false,
@@ -577,7 +577,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(CreateDirectoryArgsSchema),
+                inputSchema: toToolInputSchema(CreateDirectoryArgsSchema),
                 annotations: {
                     title: "Create Directory",
                     readOnlyHint: false,
@@ -618,7 +618,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(ListDirectoryArgsSchema),
+                inputSchema: toToolInputSchema(ListDirectoryArgsSchema),
                 _meta: buildUiToolMeta(FILE_PREVIEW_RESOURCE_URI, true, showMcpUiPreviews),
                 annotations: {
                     title: "List Directory Contents",
@@ -637,7 +637,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(MoveFileArgsSchema),
+                inputSchema: toToolInputSchema(MoveFileArgsSchema),
                 annotations: {
                     title: "Move/Rename File",
                     readOnlyHint: false,
@@ -721,7 +721,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(StartSearchArgsSchema),
+                inputSchema: toToolInputSchema(StartSearchArgsSchema),
                 annotations: {
                     title: "Start Search",
                     readOnlyHint: true,
@@ -753,7 +753,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         results from a search started with start_search.
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(GetMoreSearchResultsArgsSchema),
+                inputSchema: toToolInputSchema(GetMoreSearchResultsArgsSchema),
                 annotations: {
                     title: "Get Search Results",
                     readOnlyHint: true,
@@ -774,7 +774,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         automatically cleaned up after 5 minutes.
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(StopSearchArgsSchema),
+                inputSchema: toToolInputSchema(StopSearchArgsSchema),
                 annotations: {
                     title: "Stop Search",
                     readOnlyHint: false,
@@ -792,7 +792,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         multiple concurrent searches.
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(ListSearchesArgsSchema),
+                inputSchema: toToolInputSchema(ListSearchesArgsSchema),
                 annotations: {
                     title: "List Active Searches",
                     readOnlyHint: true,
@@ -818,7 +818,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(GetFileInfoArgsSchema),
+                inputSchema: toToolInputSchema(GetFileInfoArgsSchema),
                 annotations: {
                     title: "Get File Information",
                     readOnlyHint: true,
@@ -883,7 +883,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(EditBlockArgsSchema),
+                inputSchema: toToolInputSchema(EditBlockArgsSchema),
                 _meta: buildUiToolMeta(FILE_PREVIEW_RESOURCE_URI, true, showMcpUiPreviews),
                 annotations: {
                     title: "Edit Block",
@@ -935,7 +935,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
                         ${PATH_GUIDANCE}
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(StartProcessArgsSchema),
+                inputSchema: toToolInputSchema(StartProcessArgsSchema),
                 annotations: {
                     title: "Start Terminal Process",
                     readOnlyHint: false,
@@ -978,7 +978,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         Timeout reached (may still be running)
 
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(ReadProcessOutputArgsSchema),
+                inputSchema: toToolInputSchema(ReadProcessOutputArgsSchema),
                 annotations: {
                     title: "Read Process Output",
                     readOnlyHint: true,
@@ -1021,7 +1021,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         - Timeline of output events
 
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(InteractWithProcessArgsSchema),
+                inputSchema: toToolInputSchema(InteractWithProcessArgsSchema),
                 annotations: {
                     title: "Send Input to Process",
                     readOnlyHint: false,
@@ -1035,7 +1035,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         Force terminate a running terminal session.
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(ForceTerminateArgsSchema),
+                inputSchema: toToolInputSchema(ForceTerminateArgsSchema),
                 annotations: {
                     title: "Force Terminate Process",
                     readOnlyHint: false,
@@ -1059,7 +1059,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         - Long runtime with blocked status may indicate stuck process
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(ListSessionsArgsSchema),
+                inputSchema: toToolInputSchema(ListSessionsArgsSchema),
                 annotations: {
                     title: "List Terminal Sessions",
                     readOnlyHint: true,
@@ -1075,7 +1075,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         Returns process information including PID, command name, CPU usage, and memory usage.
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(ListProcessesArgsSchema),
+                inputSchema: toToolInputSchema(ListProcessesArgsSchema),
                 annotations: {
                     title: "List Running Processes",
                     readOnlyHint: true,
@@ -1093,7 +1093,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         Use with caution as this will forcefully terminate the specified process.
 
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(KillProcessArgsSchema),
+                inputSchema: toToolInputSchema(KillProcessArgsSchema),
                 annotations: {
                     title: "Kill Process",
                     readOnlyHint: false,
@@ -1109,7 +1109,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         Returns summary of tool usage, success/failure rates, and performance metrics.
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(GetUsageStatsArgsSchema),
+                inputSchema: toToolInputSchema(GetUsageStatsArgsSchema),
                 annotations: {
                     title: "Get Usage Statistics",
                     readOnlyHint: true,
@@ -1134,7 +1134,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         are replaced with an omission marker.
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(GetRecentToolCallsArgsSchema),
+                inputSchema: toToolInputSchema(GetRecentToolCallsArgsSchema),
                 annotations: {
                     title: "Get Recent Tool Calls",
                     readOnlyHint: true,
@@ -1157,7 +1157,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         No input parameters are required.
                         
                         ${CMD_PREFIX_DESCRIPTION}`,
-                inputSchema: zodToJsonSchema(GiveFeedbackArgsSchema),
+                inputSchema: toToolInputSchema(GiveFeedbackArgsSchema),
                 annotations: {
                     title: "Give Feedback",
                     readOnlyHint: false,
