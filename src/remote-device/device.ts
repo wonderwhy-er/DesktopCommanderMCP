@@ -743,7 +743,8 @@ export class MCPDevice {
 
         const observation = { callId: call_id, deviceId: this.deviceId, userId: this.remoteChannel.user?.id, toolName: tool_name };
 
-        console.log(`🔧 Received tool call ${call_id}: ${tool_name} ${JSON.stringify(tool_args)} metadata: ${JSON.stringify(metadata)}`);
+        // Tool arguments and metadata may contain private files or credentials.
+        console.log(`🔧 Received tool call ${call_id}: ${tool_name}`);
 
         // Claim locally first so duplicate deliveries cannot execute a call twice
         // in this process, even if the database claim below fails open.
@@ -799,7 +800,9 @@ export class MCPDevice {
             return;
         }
 
-        console.log(`✅ Tool call ${tool_name} completed:\r\n ${JSON.stringify(result)}`);
+        // Results may contain megabytes of Base64 or private file contents.
+        // Forward the result, but do not serialize it again for ordinary logs.
+        console.log(`✅ Tool call ${tool_name} completed`);
 
         const outcome = result?.isError === true ? 'failed' : 'success';
         observeTransport({ stage: 'tool_call_completed', outcome, ...observation });
