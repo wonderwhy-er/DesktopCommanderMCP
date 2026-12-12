@@ -17,8 +17,7 @@ import { runIfMain } from './helpers/run-if-main.js';
 
 const isWindows = process.platform === 'win32';
 
-async function testCasePreservedOnValidatePath() {
-  // Create a temp dir with mixed case
+async function testExactCasePathIsAllowed() {
   const base = path.join(os.tmpdir(), 'DCMTest_CaseSensitive');
   await fs.mkdir(base, { recursive: true });
   await fs.writeFile(path.join(base, 'README.txt'), 'test');
@@ -26,24 +25,12 @@ async function testCasePreservedOnValidatePath() {
   const original = await configManager.getConfig();
 
   try {
-    // Allow the mixed-case directory
     await configManager.setValue('allowedDirectories', [base]);
 
-    // validatePath should return a path whose basename casing matches the
-    // input, not an unconditionally lowercased variant.
     const validated = await validatePath(path.join(base, 'README.txt'));
+    assert.ok(validated, 'validatePath returned a truthy result for the allowed directory');
 
-    if (!isWindows) {
-      // On case-sensitive systems the validated path must keep its case.
-      assert.ok(
-        validated.includes('DCMTest_CaseSensitive'),
-        `Expected case-sensitive path, got: ${validated}`
-      );
-    }
-    // On Windows lowercasing is correct — just verify it resolved at all.
-    assert.ok(validated, 'validatePath returned a truthy result');
-
-    console.log('✓ normalizePath preserves case on this platform');
+    console.log('✓ exact-case path is allowed');
   } finally {
     await configManager.setValue(
       'allowedDirectories',
@@ -53,8 +40,52 @@ async function testCasePreservedOnValidatePath() {
   }
 }
 
+async function testCaseDifferentPathIsRejected() {
+  if (isWindows) {
+    console.log('⊘ skipping case-sensitivity rejection test on Windows');
+    return;
+  }
+
+  // Create two sibling directories that differ only by case.
+  const allowed = path.join(os.tmpdir(), 'DCMTest_Allowed');
+  const impostor = path.join(os.tmpdir(), 'DCMTest_allowed');
+
+  await fs.mkdir(allowed, { recursive: true });
+  await fs.mkdir(impostor, { recursive: true });
+  await fs.writeFile(path.join(allowed, 'ok.txt'), 'test');
+  await fs.writeFile(path.join(impostor, 'secret.txt'), 'test');
+
+  const original = await configManager.getConfig();
+
+  try {
+    // Only the exact-case directory is allowed.
+    await configManager.setValue('allowedDirectories', [allowed]);
+
+    // Control: exact-case path must succeed.
+    const validated = await validatePath(path.join(allowed, 'ok.txt'));
+    assert.ok(validated, 'exact-case path was allowed');
+
+    // The case-different directory must be rejected.
+    await assert.rejects(
+      () => validatePath(path.join(impostor, 'secret.txt')),
+      /Path not allowed/,
+      'case-different sibling should be rejected on case-sensitive filesystem'
+    );
+
+    console.log('✓ case-different sibling directory is rejected');
+  } finally {
+    await configManager.setValue(
+      'allowedDirectories',
+      original.allowedDirectories ?? []
+    );
+    await fs.rm(allowed, { recursive: true, force: true });
+    await fs.rm(impostor, { recursive: true, force: true });
+  }
+}
+
 async function main() {
-  await testCasePreservedOnValidatePath();
+  await testExactCasePathIsAllowed();
+  await testCaseDifferentPathIsRejected();
   console.log('\nAll normalize-path case tests passed.');
 }
 
