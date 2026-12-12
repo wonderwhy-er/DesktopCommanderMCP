@@ -1047,6 +1047,9 @@ export async function getFileInfo(filePath: string): Promise<Record<string, any>
             info.lastLine = fileInfo.metadata.lineCount - 1;
             info.appendPosition = fileInfo.metadata.lineCount;
         }
+        if (fileInfo.metadata.endsWithNewline !== undefined) {
+            info.endsWithNewline = fileInfo.metadata.endsWithNewline;
+        }
 
         // For Excel files
         if (fileInfo.metadata.sheets) {

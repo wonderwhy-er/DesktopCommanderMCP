@@ -486,7 +486,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         - Repeated calls with mode='rewrite' followed by mode='append' are supported for longer files.
                         - Chunks of roughly 25-30 lines minimize latency when writing long text, multiple files, documentation, code, or configuration files.
                         - Files over 50 lines are still written successfully but may generate performance notes.
-                        - For continuation after a partial write, the existing file state can be inspected before appending the remaining content.
+                        - For continuation after a partial write, inspect the existing file with get_file_info.
+                        - Text append concatenates at EOF without inserting a newline. Check endsWithNewline and include a separator in the content if needed.
 
                         FORMAT HANDLING (by extension):
                         - Text files: String content
@@ -811,7 +812,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                         - type
                         - lineCount (for text files)
                         - lastLine (zero-indexed number of last line, for text files)
-                        - appendPosition (line number for appending, for text files)
+                        - appendPosition (legacy line count for text files; append writes at EOF, not necessarily on a new line)
+                        - endsWithNewline (whether text ends with LF, CRLF or CR; false for empty text, omitted when line metadata is unavailable)
                         - sheets (for Excel files - array of {name, rowCount, colCount})
 
                         Only works within allowed directories.

@@ -131,6 +131,7 @@ export interface FileMetadata {
 
     /** For text files */
     lineCount?: number;
+    endsWithNewline?: boolean;
 
     /** For PDF files */
     isPdf?: boolean;
