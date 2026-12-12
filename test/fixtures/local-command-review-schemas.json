@@ -1,0 +1,85 @@
+{
+  "review_device_call": {
+    "type": "object",
+    "properties": {
+      "arguments": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "number"
+          },
+          "shell": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verbose_timing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "command",
+          "timeout_ms",
+          "shell"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "arguments"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "prepare_reviewed_call": {
+    "type": "object",
+    "properties": {
+      "arguments": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "number"
+          },
+          "shell": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verbose_timing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "command",
+          "timeout_ms",
+          "shell"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "arguments"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "approve_reviewed_call": {
+    "type": "object",
+    "properties": {
+      "approval": {
+        "type": "string",
+        "minLength": 32,
+        "maxLength": 64
+      }
+    },
+    "required": [
+      "approval"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+  }
+}

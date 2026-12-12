@@ -6,6 +6,7 @@ import { configManager } from '../dist/config-manager.js';
 import { startProcess, startReviewedProcess } from '../dist/tools/improved-process-tools.js';
 import {
   REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, REVIEW_META_KEY, APPROVAL_META_KEY,
+  ReviewArgsSchema, ApproveArgsSchema,
   reviewDeviceCall, prepareReviewedCall, approveReviewedCall, noteClientCapabilities,
 } from '../dist/tools/local-command-review.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -25,6 +26,13 @@ async function connectPanelClient(name, env) {
   const client = new Client({ name, version: '1.0.0' }, { capabilities: PANEL_CAPABILITIES });
   await client.connect(serverTransport({ env }), { timeout: 30_000 });
   return client;
+}
+
+// Captured from tools/list at 7dc1199c. Store only the three schemas added by panel mode.
+const panelFixture = new URL('./fixtures/local-command-review-schemas.json', import.meta.url);
+
+function inputSchemas(tools) {
+  return Object.fromEntries(tools.map(({ name, inputSchema }) => [name, inputSchema]));
 }
 
 export default async function runTests() {
@@ -56,9 +64,24 @@ export default async function runTests() {
     const flagged = await connectPanelClient('review-test-flag', { ...process.env });
     const noPanels = await connectToServer('review-test-no-panels', { ...process.env });
     try {
-      assert((await flagged.listTools()).tools.some(t => t.name === REVIEW_TOOL));
+      const { tools: standard } = await noPanels.listTools();
+      const { tools: panel } = await flagged.listTools();
+      const panelSchemas = JSON.parse(fs.readFileSync(panelFixture, 'utf8'));
+      const expected = { ...inputSchemas(standard), ...panelSchemas };
+      assert.equal(panel.length, Object.keys(expected).length);
+      assert.deepEqual(inputSchemas(panel), expected);
+
+      // A schema can advertise additionalProperties: false but silently strip extra keys.
+      assert.equal(ReviewArgsSchema.safeParse({ ...reviewInput, extra: true }).success, false);
+      assert.equal(ReviewArgsSchema.safeParse({ arguments: { ...args, origin: 'ui' } }).success, false);
+      assert.equal(ApproveArgsSchema.safeParse({ approval: 'x'.repeat(32), extra: true }).success, false);
+      for (const length of [31, 32, 64, 65]) {
+        const result = ApproveArgsSchema.safeParse({ approval: 'x'.repeat(length) });
+        assert.equal(result.success, length === 32 || length === 64, `approval length ${length}`);
+      }
+
       assert(offersReview(await flagged.callTool({ name: 'start_process', arguments: args })));
-      assert(!(await noPanels.listTools()).tools.some(t => [REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL].includes(t.name)));
+      assert(!standard.some(t => [REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL].includes(t.name)));
       const plain = await noPanels.callTool({ name: 'start_process', arguments: args });
       assert(plain.isError && !offersReview(plain));
       assert((await noPanels.callTool({ name: REVIEW_TOOL, arguments: reviewInput })).isError);
