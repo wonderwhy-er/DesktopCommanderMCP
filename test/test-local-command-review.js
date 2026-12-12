@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE } from '../dist/config.js';
 import { configManager } from '../dist/config-manager.js';
+import { commandManager } from '../dist/command-manager.js';
 import { startProcess, startReviewedProcess } from '../dist/tools/improved-process-tools.js';
 import {
   REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, REVIEW_META_KEY, APPROVAL_META_KEY,
@@ -14,7 +15,18 @@ import { serverTransport } from './helpers/mcp-server.js';
 import { runIfMain, skip } from './helpers/run-if-main.js';
 import { isTestHome, withEnv } from './helpers/test-env.js';
 
-const args = { command: 'printf review-ok', timeout_ms: 1000, shell: '/bin/bash' };
+const windows = process.platform === 'win32';
+const primary = windows ? 'write-output' : 'printf';
+const secondary = windows ? 'write-host' : 'echo';
+const policy = [primary, secondary];
+const args = {
+  command: windows ? 'Write-Output review-ok' : 'printf review-ok',
+  timeout_ms: windows ? 10_000 : 1000,
+  shell: windows ? 'powershell.exe' : '/bin/bash',
+};
+const combinedCommand = windows ? 'Write-Output review-ok; Write-Host second' : 'printf review-ok; echo second';
+const malformed = windows ? 'Write-Output (' : 'printf )';
+const nestedMalformed = windows ? "Write-Output ok; sh -c 'echo )'" : "printf ok; bash -c 'echo )'";
 const offersReview = result => answerText(result).includes('Call review_device_call');
 const reviewInput = { arguments: args };
 const codeOf = result => result._meta?.[APPROVAL_META_KEY];
@@ -29,18 +41,18 @@ async function connectPanelClient(name, env) {
 
 export default async function runTests() {
   if (!isTestHome()) return skip('Run through the isolated test runner.');
-  if (process.platform === 'win32') return skip('The test commands use /bin/bash.');
+  console.log('Command review platform: ' + process.platform + ', shell: ' + args.shell);
   noteClientCapabilities(PANEL_CAPABILITIES);
   let executions = 0;
   const execute = async (stored, rules) => {
     executions++;
     assert.equal(stored.command, args.command);
     assert.equal(stored.shell, args.shell);
-    assert.deepEqual([...rules], ['printf']);
+    assert.deepEqual([...rules], [primary]);
     return startReviewedProcess(stored, rules);
   };
   await withEnv({ DC_LOCAL_COMMAND_REVIEW: undefined, DC_REMOTE_DEVICE: undefined }, async () => {
-    await configManager.setValue('blockedCommands', ['printf', 'echo']);
+    await configManager.setValue('blockedCommands', policy);
     const blocked = await startProcess(args);
     assert(blocked.isError && !offersReview(blocked));
     const off = await connectToServer('review-test-off', { ...process.env });
@@ -74,7 +86,7 @@ export default async function runTests() {
     assert(first.isError && offersReview(first));
     const panel = await reviewDeviceCall(reviewInput);
     assert.equal(panel.structuredContent.status, 'awaiting_user');
-    assert.deepEqual(panel._meta[REVIEW_META_KEY].blocked_rules, ['printf']);
+    assert.deepEqual(panel._meta[REVIEW_META_KEY].blocked_rules, [primary]);
     assert.equal(codeOf(panel), undefined);
     assert.equal(executions, 0);
     console.log('✓ opening the review grants nothing');
@@ -93,20 +105,22 @@ export default async function runTests() {
     assert((await approveReviewedCall({ approval: code }, execute)).isError);
     assert.equal(executions, 1);
     assert((await startProcess(args)).isError);
-    assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
+    assert.deepEqual((await configManager.getConfig()).blockedCommands, policy);
     console.log('✓ a code runs the command once and only once; guessed codes refused; policy unchanged');
 
-    const combined = await reviewDeviceCall({ arguments: { ...args, command: 'printf review-ok; echo second' } });
-    assert.deepEqual(combined._meta[REVIEW_META_KEY].blocked_rules, ['printf', 'echo']);
-    assert(!offersReview(await startProcess({ ...args, command: "printf ok; bash -c 'echo )'" })));
-    assert(!offersReview(await startProcess({ ...args, command: 'printf )' })));
+    await checkExpiredApproval(execute);
+    assert.equal(executions, 1);
+
+    const combined = await reviewDeviceCall({ arguments: { ...args, command: combinedCommand } });
+    assert.deepEqual(combined._meta[REVIEW_META_KEY].blocked_rules, policy);
+    await checkMalformedReviews();
     console.log('✓ all matched rules shown; parse failures do not get approvals');
 
     const stale = codeOf(await prepareReviewedCall(reviewInput));
-    await configManager.setValue('blockedCommands', ['printf', 'echo', 'sudo']);
+    await configManager.setValue('blockedCommands', [...policy, 'dc-review-unused-marker']);
     assert((await approveReviewedCall({ approval: stale }, execute)).isError);
     assert.equal(executions, 1);
-    await configManager.setValue('blockedCommands', ['printf', 'echo']);
+    await configManager.setValue('blockedCommands', policy);
     console.log('✓ a policy change between prepare and run refuses the run');
 
     const client = await connectPanelClient('review-test-local', { ...process.env });
@@ -159,11 +173,59 @@ export default async function runTests() {
       const once = await remote.callTool({ name: 'start_process', arguments: args, _meta: marked });
       assert(!once.isError && answerText(once).includes('review-ok'), answerText(once));
       assert((await remote.callTool({ name: 'start_process', arguments: args, _meta: { remote: true } })).isError);
-      assert((await remote.callTool({ name: 'start_process', arguments: { ...args, command: 'printf )' }, _meta: marked })).isError);
-      assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
+      const invalid = { ...args, command: windows ? nestedMalformed : malformed };
+      assert((await remote.callTool({ name: 'start_process', arguments: invalid, _meta: marked })).isError);
+      assert.deepEqual((await configManager.getConfig()).blockedCommands, policy);
     } finally { await closeClient(remote); }
     console.log('✓ remote device: no local review; a server run-once mark runs the command once, parse failures stay refused');
   });
   return true;
 }
+// Expiry is local to this process. Restore the clock even if an assertion fails.
+async function checkExpiredApproval(execute) {
+  const expired = codeOf(await prepareReviewedCall(reviewInput));
+  assert(typeof expired === 'string');
+  const realNow = Date.now;
+  const future = realNow() + 60_001;
+  try {
+    Date.now = () => future;
+    const denied = await approveReviewedCall({ approval: expired }, execute);
+    assert(denied.isError && answerText(denied).includes('expired'));
+  } finally {
+    Date.now = realNow;
+  }
+  // With the real clock restored, an expired code must still be unusable.
+  assert((await approveReviewedCall({ approval: expired }, execute)).isError);
+  console.log('✓ expired approval is consumed without execution');
+}
+
+async function assertNotReviewable(command) {
+  const input = { arguments: { ...args, command } };
+  const review = await reviewDeviceCall(input);
+  assert(review.isError && codeOf(review) === undefined);
+  const prepared = await prepareReviewedCall(input);
+  assert(prepared.isError && codeOf(prepared) === undefined);
+}
+
+async function checkMalformedReviews() {
+  // A nested POSIX parse failure must remain ineligible after a matched rule.
+  const nestedCheck = await commandManager.checkReviewedCommand(nestedMalformed, args.shell, new Set([primary]));
+  assert.equal(nestedCheck.verdict, 'failed', JSON.stringify(nestedCheck));
+  await assertNotReviewable(nestedMalformed);
+  const nestedRefusal = await startProcess({ ...args, command: nestedMalformed });
+  assert(nestedRefusal.isError && !offersReview(nestedRefusal), answerText(nestedRefusal));
+
+  // Native PowerShell syntax errors are intentionally left for PowerShell
+  // itself; a failed POSIX parse is denied by the validator.
+  const reading = await commandManager.readCommands(malformed, args.shell);
+  assert.notEqual(reading.parseError, undefined);
+  const syntax = await commandManager.checkCommand(malformed, args.shell);
+  assert.equal(syntax.verdict, windows ? 'allowed' : 'failed', JSON.stringify(syntax));
+  await assertNotReviewable(malformed);
+  if (!windows) {
+    const refusal = await startProcess({ ...args, command: malformed });
+    assert(refusal.isError && !offersReview(refusal), answerText(refusal));
+  }
+}
+
 runIfMain(import.meta.url, runTests);
