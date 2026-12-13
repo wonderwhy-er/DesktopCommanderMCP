@@ -403,6 +403,14 @@ export async function readProcessOutput(args: unknown, maxWaitMs: number = MAX_P
     verbose_timing = false 
   } = parsed.data;
 
+  // Virtual sessions return script results directly, not through terminal buffers.
+  if (virtualNodeSessions.has(pid)) {
+    return {
+      content: [{ type: "text", text: `PID ${pid} is an existing virtual node:local session. Script results are returned by interact_with_process; read_process_output has no output buffer for this session.` }],
+      isError: true,
+    };
+  }
+
   // Timing telemetry
   const startTime = Date.now();
   const { waitMs } = getProcessWaitLimit(timeout_ms, maxWaitMs);
