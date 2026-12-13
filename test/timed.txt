@@ -17,3 +17,4 @@ test-kill-process.js  # not changed to hold up under load yet: other open PRs ch
 test-transport-telemetry.js  # not changed to hold up under load yet: other open PRs change the same lines
 repro/test-process-wait-client-cap.js  # not changed to hold up under load yet: other open PRs change the same lines
 repro/test-start-process-timeout-block.js  # not changed to hold up under load yet: other open PRs change the same lines
+test-remote-device-lookup-timeout.js  # the cancellation check races the product's own 10 s findDevice deadline

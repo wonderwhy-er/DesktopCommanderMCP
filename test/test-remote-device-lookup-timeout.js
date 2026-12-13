@@ -49,11 +49,11 @@ const rc = new RemoteChannel();
 try {
   rc.initialize(stand.url, stand.anonKey);
   const session = stand.login();
-  const auth = await within(rc.setSession(session), 4000);
+  const auth = await within(rc.setSession(session), 30000);
   assert.ifError(auth.error);
 
   await test('device lookup returns a complete response', async () => {
-    const row = await within(rc.findDevice(stand.deviceId), 4000);
+    const row = await within(rc.findDevice(stand.deviceId), 30000);
     assert.equal(row?.id, stand.deviceId);
   });
 
@@ -78,7 +78,7 @@ try {
       const rejected = assert.rejects(lookup, error => /abort|timeout/i.test(String(error?.message)));
       rejected.catch(() => {});
       try {
-        await within(received, 4000);
+        await within(received, 30000);
         // Optional explicit collection exercises the affected Undici path.
         // Normal npm test also runs this regression with the real deadline.
         if (global.gc) {
@@ -93,7 +93,7 @@ try {
       } finally {
         reply = undefined;
         response?.destroy();
-        await within(lookup.catch(() => {}), 4000);
+        await within(lookup.catch(() => {}), 30000);
       }
     });
   }
@@ -110,7 +110,7 @@ try {
           res.end('redirect');
         };
         try {
-          await within(assert.rejects(rc.findDevice(stand.deviceId), error => /fetch failed/i.test(String(error?.message))), 4000);
+          await within(assert.rejects(rc.findDevice(stand.deviceId), error => /fetch failed/i.test(String(error?.message))), 30000);
           assert(authorized, 'the source request must carry the synthetic session');
           assert.equal(destinationHits, before, 'must not send a request to the redirect destination');
           assert(!stand.requests.some(request => new URL(request.url, stand.url).pathname === '/target'),
@@ -135,14 +135,14 @@ try {
       const [, aborted] = await within(Promise.all([
         assert.rejects(rc.findDevice(stand.deviceId), error => /fetch failed/i.test(String(error?.message))),
         disconnected,
-      ]), 4000);
+      ]), 30000);
       assert.equal(aborted, true);
       assert.equal(destinationHits, 0);
     } finally { reply = undefined; response?.destroy(); }
   });
 
   await test('a rejected lookup does not prevent subsequent successful lookups', async () => {
-    const row = await within(rc.findDevice(stand.deviceId), 4000);
+    const row = await within(rc.findDevice(stand.deviceId), 30000);
     assert.equal(row?.id, stand.deviceId);
     assert.equal((await rc.getSession()).data.session?.refresh_token, session.refresh_token);
     assert.equal(destinationHits, 0);
