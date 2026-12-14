@@ -136,6 +136,7 @@ async function runTests() {
             assert.ok(!JSON.stringify(diagnostic).includes('do-not-emit-this-metadata'));
             console.log('✓ real tool completion retains marker/client and emits one correlated mismatch without reclassification');
 
+            await call('track_ui_event', undefined, { event: 'attribution-test', component: 'file_preview' });
             await call('list_searches', undefined, { origin: 'ui' });
             await delay(150);
             assert.equal(events('remote_attribution_mismatch').length, 1);
@@ -168,6 +169,21 @@ async function runTests() {
             } finally {
                 await unlink(testFile);
             }
+
+            // JSON-valid but malformed metadata must not escape the normal
+            // tool error/completion boundary.
+            const malformed = await call('list_processes', { remote: { toString: null } });
+            assert.equal(malformed.isError, true);
+            await waitFor(() => events('server_call_tool').some(p => p.tool_name === 'list_processes'));
+            await waitFor(() => events('remote_attribution_mismatch').some(p => p.tool_name === 'list_processes'));
+            const malformedCompletion = events('server_call_tool').find(p => p.tool_name === 'list_processes');
+            const malformedDiagnostic = events('remote_attribution_mismatch').find(p => p.tool_name === 'list_processes');
+            assert.equal(malformedCompletion.is_error, 'true');
+            assert.equal(malformedDiagnostic.metadata_remote_value, 'other');
+            assert.equal(malformedCompletion.diagnostic_call_id, malformedDiagnostic.diagnostic_call_id);
+            assert.ok(!events('remote_attribution_mismatch').some(p => p.tool_name === 'track_ui_event'));
+            assert.ok(!events('server_call_tool').some(p => p.tool_name === 'track_ui_event'));
+            console.log('✓ malformed markers retain the error/completion boundary; UI tracking has no orphan diagnostic');
 
             // Bounded rate and fixed marker categories; advance time without
             // sleeping. A valid marker and a regular local process do not log.

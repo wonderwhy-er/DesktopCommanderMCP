@@ -5,7 +5,6 @@ type ClientInfo = { name?: string; version?: string };
 type CallAttribution = Readonly<{
     isRemote: boolean;
     client: Readonly<ClientInfo>;
-    remoteMarker?: string;
 }>;
 
 // A request may outlive another request's start/completion (including its
@@ -28,7 +27,6 @@ export function runWithCallAttribution<T>(
     return attribution.run({
         isRemote,
         client,
-        remoteMarker: isRemote ? String(metadata.remote) : undefined,
     }, fn);
 }
 

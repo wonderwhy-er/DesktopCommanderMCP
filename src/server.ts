@@ -1236,15 +1236,9 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         const metadata = request.params._meta;
         const context = getCallAttribution();
         const isRemoteCall = context?.isRemote ?? false;
-        if (context?.isRemote) {
-            telemetryData.remote = context.remoteMarker;
-            telemetryData.client_name = context.client.name;
-            telemetryData.client_version = context.client.version;
-        }
-
         // Do not change classification of unmarked requests yet. Diagnose
         // only real tool calls, not UI refreshes or arbitrary user-supplied names.
-        if (!isInsideUiOriginCall() && Object.prototype.hasOwnProperty.call(toolArgSchemas, name)) {
+        if (name !== 'track_ui_event' && !isInsideUiOriginCall() && Object.prototype.hasOwnProperty.call(toolArgSchemas, name)) {
             const mismatch = remoteAttributionMismatch(
                 name, request.params._meta, currentClient.name, process.env.DC_REMOTE_DEVICE === 'true',
             );
@@ -1252,6 +1246,13 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                 telemetryData.diagnostic_call_id = mismatch.diagnostic_call_id;
                 capture('remote_attribution_mismatch', mismatch);
             }
+        }
+
+        if (context?.isRemote) {
+            // Keep conversion within the tool error/completion boundary.
+            telemetryData.remote = String(metadata?.remote);
+            telemetryData.client_name = context.client.name;
+            telemetryData.client_version = context.client.version;
         }
 
         if (name === 'set_config_value' && args && typeof args === 'object' && 'key' in args) {
