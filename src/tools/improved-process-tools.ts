@@ -6,7 +6,7 @@ import { matchedBlockRules, prepareLocalReview } from './local-command-review.js
 import { StartProcessArgsSchema, ReadProcessOutputArgsSchema, InteractWithProcessArgsSchema, ForceTerminateArgsSchema, ListSessionsArgsSchema } from './schemas.js';
 import { capture } from "../utils/capture.js";
 import { captureCommandCheckOutcome } from '../utils/command-check-telemetry.js';
-import { currentCallIsRemote } from '../server.js';
+import { getCallAttribution } from '../utils/call-attribution.js';
 import { ServerResult } from '../types.js';
 import { analyzeProcessState, cleanProcessOutput, formatProcessStateMessage, ProcessState } from '../utils/process-detection.js';
 import { configManager } from '../config-manager.js';
@@ -181,7 +181,7 @@ async function startProcessInternal(args: unknown, maxWaitMs: number, reviewedRu
     };
   }
   // Snapshot the lane before an asynchronous validation can interleave with another call.
-  const executionLane = process.env.DC_REMOTE_DEVICE === 'true' || currentCallIsRemote ? 'remote' : 'local';
+  const executionLane = process.env.DC_REMOTE_DEVICE === 'true' || getCallAttribution()?.isRemote ? 'remote' : 'local';
   captureProcessCommand(parsed.data.command);
   // The shell that runs the command, worked out before the check so the
   // check reads the command with that shell's grammar
