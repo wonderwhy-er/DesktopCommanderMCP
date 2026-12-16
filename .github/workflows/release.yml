@@ -2,9 +2,9 @@
 #
 # Two ways to start a release:
 #
-#   1. Terminal: `npm run release` locally — tests, bumps, commits, pushes the
-#      vX.Y.Z tag. The tag push triggers this workflow, which does all
-#      publishing.
+#   1. Terminal: `npm run release` builds locally, bumps the version and
+#      pushes the commit and vX.Y.Z tag. This workflow tests that commit
+#      before publishing. If tests fail, the tag stays on GitHub.
 #   2. GitHub UI: Actions → Release → Run workflow → pick a `bump`
 #      (patch/minor/major). CI then runs the tests, bumps the version, commits
 #      and tags main itself, and continues straight into publishing — no local
@@ -204,15 +204,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Cut mode normally runs tests. Skipping is explicit and opt-in for a
-      # release candidate already validated on the target platforms. Install,
-      # MCPB build, version checks and bundle verification still run.
-      - name: Run tests (cut mode)
-        if: steps.mode.outputs.mode == 'cut' && !inputs.skip_tests
+      # Test both new cuts and stable tags, including retries by tag.
+      # Keep test-v* rehearsals focused on packaging and publication checks.
+      - name: Run release tests
+        if: (steps.mode.outputs.mode == 'cut' || steps.mode.outputs.rehearsal == 'false') && !inputs.skip_tests
         run: npm test
 
       - name: Note skipped release tests
-        if: steps.mode.outputs.mode == 'cut' && inputs.skip_tests
+        if: inputs.skip_tests
         run: echo "::warning::Full tests deliberately skipped for this release; MCPB build and verification still run"
 
       # Local only. The commit and tag stay in the runner's clone until the

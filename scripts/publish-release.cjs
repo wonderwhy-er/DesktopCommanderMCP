@@ -6,8 +6,8 @@
  * Pushing a version tag starts release.yml for stable releases or
  * release-alpha.yml for the npm alpha channel.
  *
- * Stable releases run tests locally before the version bump. Alpha releases
- * build locally, then GitHub Actions tests the tagged commit before publishing.
+ * Both release commands build locally. GitHub Actions tests the tagged
+ * commit before publishing.
  */
 
 const { execSync } = require('child_process');
@@ -348,16 +348,15 @@ async function publishRelease() {
         ? nextAlphaVersion(currentVersion)
         : nextStableVersion(currentVersion, options.bumpType);
     const tagName = options.alpha ? `alpha-v.${plannedVersion}` : `v${plannedVersion}`;
-    const localCommand = options.alpha ? 'npm run build' : 'npm test';
     console.log('Release plan:');
-    console.log(`  1. ${options.alpha ? 'Build project' : 'Run tests'} (local, nothing changed yet)`);
+    console.log('  1. Build project (local, nothing changed yet)');
     console.log(`  2. Bump version ${currentVersion} → ${plannedVersion} and commit`);
     console.log(`  3. Push ${branch} + tag ${tagName} to origin — this starts the CI release:`);
     if (options.alpha) {
         console.log(`     ${options.skipTests ? 'Skip tests' : 'Run npm test'} on GitHub → npm publish --tag alpha`);
     } else {
-        console.log('     build MCPB → publish npm → GitHub release with .mcpb asset');
-        console.log('     (picked up by the Claude directory) → publish MCP Registry');
+        console.log('     Run npm test on GitHub → build MCPB → publish npm');
+        console.log('     → GitHub release with .mcpb asset → publish MCP Registry');
     }
     console.log('');
 
@@ -367,13 +366,13 @@ async function publishRelease() {
     }
     console.log('');
 
-    // Step 1: tests/build BEFORE the bump, so a failure leaves nothing behind
-    printStep(`Step 1/3: Running ${localCommand} locally...`);
+    // Build before the bump so a failed build leaves the version untouched.
+    printStep('Step 1/3: Running npm run build locally...');
     if (options.dryRun) {
-        printWarning(`Would run: ${localCommand}`);
+        printWarning('Would run: npm run build');
     } else {
-        exec(localCommand);
-        printSuccess(options.alpha ? 'Project built successfully' : 'All tests passed');
+        exec('npm run build');
+        printSuccess('Project built successfully');
     }
     console.log('');
 
@@ -436,8 +435,7 @@ Automated release commit with version bump from ${currentVersion} to ${plannedVe
         printInfo('Re-run failed jobs in GitHub Actions to retry.');
         return;
     }
-    console.log('CI will now: build the MCPB → create the GitHub release with the');
-    console.log('.mcpb asset → publish to npm → publish to the MCP Registry.');
+    console.log('GitHub Actions will test the tagged commit before building the MCPB and publishing.');
     console.log('');
     console.log('Next steps:');
     console.log(`  1. Confirm the run is green: ${REPO_URL}/actions/workflows/release.yml`);
