@@ -30,20 +30,21 @@ The script shows the full plan and asks for one confirmation:
 
 ```
 Release plan:
-  1. Run tests (local, nothing changed yet)
+  1. Build project (local, nothing changed yet)
   2. Bump version 0.2.47 → 0.2.48 and commit
   3. Push main + tag v0.2.48 to origin — this starts the CI release:
-     build MCPB → publish npm → GitHub release with .mcpb asset
-     (picked up by the Claude directory) → publish MCP Registry
+     Run npm test on GitHub → build MCPB → publish npm
+     → GitHub release with .mcpb asset → publish MCP Registry
 
 Release v0.2.48 now? [y/N]
 ```
 
-After you confirm: tests run locally, the version is bumped and committed, and
-the tag push hands off to CI. Watch the run at
-https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml
+After confirmation, the script builds locally, commits the version bump and
+pushes `main` and the tag together. [Release](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml)
+runs `npm test` on the tagged commit before building the MCPB and publishing.
+If tests fail, the commit and tag stay on GitHub. Retrying by tag runs the tests again.
 
-Requirements: on `main`, clean working tree, tests passing. `--yes` skips the
+Start on `main` with a clean working tree. `--yes` skips the
 prompt. `npm run release -- --skip-tests` dispatches CI with the test-suite
 skip checkbox set; CI still builds and verifies the MCPB before publishing.
 
@@ -139,15 +140,19 @@ npm run release:alpha -- --dry-run  # preview the branch, version and tag
 npm run release:alpha               # 0.3.6 → 0.3.7-alpha.0 → 0.3.7-alpha.1
 ```
 
-After confirmation, the script runs tests, updates the version files, commits
-them and pushes the branch and tag together. To skip the tests and still
-build locally, use `npm run release:alpha -- --skip-tests`.
+After confirmation, the script builds locally, updates the version files,
+commits them and pushes the branch and tag together.
+[Release Alpha](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release-alpha.yml)
+checks the tag and version files, then runs `npm test` on GitHub, just like
+a new release started with **Run workflow**. If tests fail, the tag stays
+on GitHub and npm publishing stops.
 
-A tag such as `alpha-v.0.3.7-alpha.0` triggers
-`publish_alpha` in [Release Alpha](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release-alpha.yml).
-The job checks the tag and version files, builds the package and runs
-`npm publish --tag alpha`. No local npm login is needed. The `latest` tag,
-stable MCPB manifest, GitHub releases and MCP Registry stay unchanged.
+For an already tested build, `npm run release:alpha -- --skip-tests` adds
+`Skip-Alpha-Tests: true` to that release commit. GitHub skips the tests
+for that commit and still checks the version files.
+
+The publish job builds from a fresh checkout and runs `npm publish --tag alpha`.
+The `latest` tag, stable MCPB manifest, GitHub releases and MCP Registry stay unchanged.
 On retry, the job skips an existing npm version only if its commit matches the tag.
 
 Install with `npm install -g @wonderwhy-er/desktop-commander@alpha`.
@@ -203,7 +208,7 @@ the Claude directory (the scanner reads the `.mcpb` asset, not the notes).
 
 | Step | Normal (terminal) | UI / dispatch |
 |---|---|---|
-| Tests | locally, before anything changes | in CI, before the bump |
+| Tests | in CI, on the pushed tag | in CI, before the bump or on the selected stable tag |
 | Version bump + commit + tag | locally by the script | in CI by the workflow |
 | MCPB build, npm, GitHub release, registry | CI | CI |
 

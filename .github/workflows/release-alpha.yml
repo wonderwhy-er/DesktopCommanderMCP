@@ -1,4 +1,4 @@
-# npm run release:alpha pushes alpha-v.X.Y.Z-alpha.N after local checks.
+# npm run release:alpha builds locally and pushes alpha-v.X.Y.Z-alpha.N.
 # Configure release-alpha.yml as a separate npm trusted publisher (see PUBLISH.md).
 name: Release Alpha
 
@@ -8,27 +8,31 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: release-alpha-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  publish_alpha:
+  test_alpha:
     if: ${{ !github.event.deleted }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Match the production Release test runner.
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - &setup_node
+        uses: actions/setup-node@v4
         with:
           node-version: 22  # Match the npm publish job in release.yml.
           registry-url: 'https://registry.npmjs.org'
 
       - name: Verify alpha tag and version files
+        id: verify
         run: |
           VERSION=$(node -p "require('./package.json').version")
           ALPHA_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$'
@@ -38,12 +42,35 @@ jobs:
           fi
           node scripts/sync-version.js
           git diff --exit-code -- package-lock.json server.json src/version.ts
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Install dependencies and build
-        env:
+      - name: Run tests
+        env: &install_env
           PUPPETEER_SKIP_DOWNLOAD: '1'
           GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # A tag push has no workflow inputs. Only the tagged commit carries --skip-tests.
+          if [ "$(git log -1 --format='%(trailers:key=Skip-Alpha-Tests,valueonly)')" = true ]; then
+            echo "::warning::Skipping alpha tests by explicit request. The package will still be built."
+            exit 0
+          fi
+          npm ci
+          npm test
+
+  publish_alpha:
+    needs: test_alpha
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.test_alpha.outputs.version }}
+    steps:
+      - *checkout
+      - *setup_node
+
+      - name: Install dependencies and build
+        env: *install_env
         run: npm ci
 
       - name: Upgrade npm for OIDC trusted publishing

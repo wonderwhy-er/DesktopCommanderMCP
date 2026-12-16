@@ -63,7 +63,7 @@ function sync(tmp, ...args) {
     });
 }
 
-test('alpha CLI pushes the version commit and its tag together from a feature branch', (t) => {
+function releaseFixture(t, branch) {
     const tmp = fixture('0.3.6');
     t.after(() => rmSync(tmp, { recursive: true, force: true }));
     const options = {
@@ -72,17 +72,17 @@ test('alpha CLI pushes the version commit and its tag together from a feature br
     };
     const git = (...args) => execFileSync('git', args, options).trim();
     const release = (...args) => execFileSync(process.execPath, [
-        path.join(root, 'scripts/publish-release.cjs'), '--alpha', '--yes', ...args,
+        path.join(root, 'scripts/publish-release.cjs'), '--yes', ...args,
     ], options);
     const pkg = json(path.join(tmp, 'package.json'));
     pkg.private = true;
     pkg.scripts = {
         bump: `node "${path.join(root, 'scripts/sync-version.js')}" --bump`,
-        test: 'node --version',
-        build: 'node --version',
+        test: 'node -e "process.exit(1)"', // Any local test run must fail the CLI check.
+        build: 'echo Local build completed',
     };
     writeFileSync(path.join(tmp, 'package.json'), JSON.stringify(pkg));
-    git('init', '-b', 'feature/alpha');
+    git('init', '-b', branch);
     git('config', 'user.name', 'test');
     git('config', 'user.email', 'test@example.com');
     git('config', 'commit.gpgsign', 'false');
@@ -90,16 +90,44 @@ test('alpha CLI pushes the version commit and its tag together from a feature br
     git('remote', 'add', 'origin', path.join(tmp, '.git/origin.git'));
     git('add', '.');
     git('commit', '-m', 'Stable version');
+    return { tmp, git, release };
+}
+
+test('stable CLI builds locally and pushes main and the tag for GitHub to test', (t) => {
+    const { git, release } = releaseFixture(t, 'main');
+    const preview = release('--dry-run');
+    assert.match(preview, /Would run: npm run build/);
+    assert.doesNotMatch(preview, /Would run: npm test/);
+    assert.match(preview, /Run npm test on GitHub/);
+    assert.equal(git('ls-remote', 'origin'), '');
+
+    const output = release();
+    assert.match(output, /Local build completed/);
+    assert.match(output, /\/actions\/workflows\/release\.yml/);
+    const head = git('rev-parse', 'HEAD');
+    for (const ref of ['refs/heads/main', 'refs/tags/v0.3.7']) {
+        assert.equal(git('ls-remote', 'origin', ref), `${head}\t${ref}`);
+    }
+});
+
+test('alpha CLI builds locally and sends the test choice with the tagged commit', (t) => {
+    const { tmp, git, release } = releaseFixture(t, 'feature/alpha');
     const initial = git('rev-parse', 'HEAD');
-    assert.match(release('--dry-run'), /alpha-v\.0\.3\.7-alpha\.0/);
+    const preview = release('--alpha', '--dry-run');
+    assert.match(preview, /alpha-v\.0\.3\.7-alpha\.0/);
+    assert.match(preview, /Would run: npm run build/);
+    assert.doesNotMatch(preview, /Would run: npm test/);
     assert.equal(git('rev-parse', 'HEAD'), initial);
     assert.equal(git('ls-remote', 'origin'), '');
 
     for (const [version, args] of [['0.3.7-alpha.0', []], ['0.3.7-alpha.1', ['--skip-tests']]]) {
-        const output = release(...args);
+        const output = release('--alpha', ...args);
+        assert.match(output, /Local build completed/);
         assert.match(output, /\/actions\/workflows\/release-alpha\.yml/);
         const head = git('rev-parse', 'HEAD');
         const tag = `refs/tags/alpha-v.${version}`;
+        const skip = git('log', '-1', '--format=%(trailers:key=Skip-Alpha-Tests,valueonly)', tag);
+        assert.equal(skip, args.includes('--skip-tests') ? 'true' : '');
         assert.equal(git('ls-remote', 'origin', tag), `${head}\t${tag}`);
         assert.equal(git('ls-remote', 'origin', 'refs/heads/feature/alpha'), `${head}\trefs/heads/feature/alpha`);
         assert.equal(json(path.join(tmp, 'package.json')).version, version);
@@ -151,11 +179,14 @@ test('synchronizing alpha without a stable bump leaves root stable manifest unch
     }
 });
 
-test('GitHub workflow skip flag is opt-in and build/release checks remain mandatory', () => {
+test('GitHub tests stable tags and new cuts by default before building the MCPB', () => {
     const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
     assert.match(workflow, /skip_tests:\s*\n\s+description:.*\n\s+required: false\s*\n\s+type: boolean\s*\n\s+default: false/);
-    assert.match(workflow, /name: Run tests \(cut mode\)\s*\n\s+if: steps\.mode\.outputs\.mode == 'cut' && !inputs\.skip_tests/);
-    assert.match(workflow, /name: Note skipped release tests\s*\n\s+if: steps\.mode\.outputs\.mode == 'cut' && inputs\.skip_tests/);
+    const gate = "if: (steps.mode.outputs.mode == 'cut' || steps.mode.outputs.rehearsal == 'false') && !inputs.skip_tests";
+    assert.ok(workflow.includes(gate));
+    assert.match(workflow.split(gate)[1], /^\s+run: npm test/);
+    assert.ok(workflow.indexOf('run: npm test') < workflow.indexOf('run: npm run build:mcpb'));
+    assert.match(workflow, /name: Note skipped release tests\s*\n\s+if: inputs\.skip_tests/);
     assert.match(workflow, /name: Install dependencies\s*\n\s+run: npm ci/);
     assert.match(workflow, /name: Build MCPB bundle\s*\n\s+run: npm run build:mcpb/);
     assert.match(workflow, /name: Verify MCPB bundle/);

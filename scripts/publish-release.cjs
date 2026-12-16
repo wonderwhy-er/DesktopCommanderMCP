@@ -6,10 +6,8 @@
  * Pushing a version tag starts release.yml for stable releases or
  * release-alpha.yml for the npm alpha channel.
  *
- * Both paths test, bump and commit the version, then push the branch and
- * tag together. Stable vX.Y.Z releases from main publish npm, GitHub + MCPB
- * and the MCP Registry. An alpha-v.X.Y.Z-alpha.N tag from any branch
- * publishes only to the npm alpha channel.
+ * Both release commands build locally. GitHub Actions tests the tagged
+ * commit before publishing.
  */
 
 const { execSync } = require('child_process');
@@ -146,9 +144,9 @@ function showHelp() {
     console.log('Options:');
     console.log('  --minor         Bump minor version (default: patch)');
     console.log('  --major         Bump major version (default: patch)');
-    console.log('  --skip-tests    Skip full tests (CI builds/verifies MCPB; alpha builds locally)');
+    console.log('  --skip-tests    Skip full tests in CI. Build and version checks still run.');
     console.log('  --alpha         Push the current branch and alpha-v.X.Y.Z-alpha.N');
-    console.log('                  to trigger CI publishing to npm under the alpha tag only');
+    console.log('                  for tests on GitHub and publishing to npm under the alpha tag');
     console.log('  --dry-run       Show what would happen without changing anything');
     console.log('  --rehearsal     Push a test-vX.Y.Z tag: CI runs the whole pipeline in');
     console.log('                  safety mode (npm dry-run, DRAFT release, registry');
@@ -299,8 +297,7 @@ async function publishRelease() {
         return;
     }
 
-    // Skip flags and --tag can't ride on a plain tag push — hand the release
-    // to CI through workflow dispatch instead.
+    // Stable releases pass skip flags through dispatch. Alpha keeps its tag trigger.
     if (options.skipNpm || options.skipRegistry || options.skipGithubRelease || options.tag
         || (options.skipTests && !options.alpha)) {
         await dispatchRelease(options);
@@ -352,14 +349,14 @@ async function publishRelease() {
         : nextStableVersion(currentVersion, options.bumpType);
     const tagName = options.alpha ? `alpha-v.${plannedVersion}` : `v${plannedVersion}`;
     console.log('Release plan:');
-    console.log(`  1. ${options.skipTests ? 'Build project' : 'Run tests'} (local, nothing changed yet)`);
+    console.log('  1. Build project (local, nothing changed yet)');
     console.log(`  2. Bump version ${currentVersion} → ${plannedVersion} and commit`);
     console.log(`  3. Push ${branch} + tag ${tagName} to origin — this starts the CI release:`);
     if (options.alpha) {
-        console.log('     publish to npm with --tag alpha only');
+        console.log(`     ${options.skipTests ? 'Skip tests' : 'Run npm test'} on GitHub → npm publish --tag alpha`);
     } else {
-        console.log('     build MCPB → publish npm → GitHub release with .mcpb asset');
-        console.log('     (picked up by the Claude directory) → publish MCP Registry');
+        console.log('     Run npm test on GitHub → build MCPB → publish npm');
+        console.log('     → GitHub release with .mcpb asset → publish MCP Registry');
     }
     console.log('');
 
@@ -369,13 +366,13 @@ async function publishRelease() {
     }
     console.log('');
 
-    // Step 1: tests/build BEFORE the bump, so a failure leaves nothing behind
-    printStep(`Step 1/3: ${options.skipTests ? 'Building project...' : 'Running tests (includes build)...'}`);
+    // Build before the bump so a failed build leaves the version untouched.
+    printStep('Step 1/3: Running npm run build locally...');
     if (options.dryRun) {
-        printWarning(`Would run: ${options.skipTests ? 'npm run build' : 'npm test'}`);
+        printWarning('Would run: npm run build');
     } else {
-        exec(options.skipTests ? 'npm run build' : 'npm test');
-        printSuccess(options.skipTests ? 'Project built successfully' : 'All tests passed');
+        exec('npm run build');
+        printSuccess('Project built successfully');
     }
     console.log('');
 
@@ -411,9 +408,11 @@ async function publishRelease() {
     }
 
     exec('git add package.json package-lock.json server.json src/version.ts manifest.json');
+    // Tag pushes have no workflow inputs. Record an explicit opt-out on this release commit only.
+    const skipTrailer = options.alpha && options.skipTests ? ' -m "Skip-Alpha-Tests: true"' : '';
     exec(`git commit -m "Release ${tagName}
 
-Automated release commit with version bump from ${currentVersion} to ${plannedVersion}"`);
+Automated release commit with version bump from ${currentVersion} to ${plannedVersion}"${skipTrailer}`);
     printSuccess('Version files committed');
 
     exec(`git tag ${tagName}`);
@@ -436,8 +435,7 @@ Automated release commit with version bump from ${currentVersion} to ${plannedVe
         printInfo('Re-run failed jobs in GitHub Actions to retry.');
         return;
     }
-    console.log('CI will now: build the MCPB → create the GitHub release with the');
-    console.log('.mcpb asset → publish to npm → publish to the MCP Registry.');
+    console.log('GitHub Actions will test the tagged commit before building the MCPB and publishing.');
     console.log('');
     console.log('Next steps:');
     console.log(`  1. Confirm the run is green: ${REPO_URL}/actions/workflows/release.yml`);
