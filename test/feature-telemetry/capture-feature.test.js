@@ -72,8 +72,8 @@ try {
     assert.equal(sent.length, 6, 'opt-outs and missing identity produce no requests');
 
     configManager.getValue = async key => key === 'clientId' ? 'installation-1' : key === 'telemetryEnabled' ? true : [];
-    rolloutManager.update({ BACKEND_CALL_CLAIM_ENABLED: true });
-    const channel = new RemoteChannel('https://backend.example');
+    rolloutManager.update({ BACKEND_DEVICE_API_ENABLED: true });
+    const channel = new RemoteChannel({ serverUrl: 'https://backend.example' });
     channel.client = {};
     channel.deviceId = 'device-1';
     channel._user = { id: 'user-1' };
@@ -122,7 +122,7 @@ try {
         select: async () => { directClaims++; return { data: [{ id: 'direct-call', status: 'executing' }], error: null }; },
     };
     channel.client = { from: () => query };
-    for (const flags of [{}, { BACKEND_CALL_CLAIM_ENABLED: false }]) {
+    for (const flags of [{}, { BACKEND_DEVICE_API_ENABLED: false }]) {
         rolloutManager.update(flags);
         await channel.onDoorbell({ call_id: 'direct-call', device_id: 'device-1' });
     }

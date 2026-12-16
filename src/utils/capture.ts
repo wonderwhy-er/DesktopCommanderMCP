@@ -1,9 +1,17 @@
 import { platform, homedir } from 'os';
 import * as https from 'https';
 import { AsyncLocalStorage } from 'async_hooks';
-import type { TransportParams } from '@desktop-commander/telemetry-contract/transport';
 import { configManager, isTelemetryDisabledValue } from '../config-manager.js';
-import { currentClient, currentCallIsRemote, currentRemoteClient } from '../server.js';
+import { currentClient } from '../server.js';
+import { getCallAttribution } from './call-attribution.js';
+
+/** Core fields required by the collector; producers own their optional diagnostic fields. */
+export interface TransportParams {
+    call_id: string;
+    stage: string;
+    timestamp_utc: string;
+    [key: string]: unknown;
+}
 
 // Execution context for tool calls fired programmatically by the widget UIs
 // (file preview, config editor), marked by args.origin === 'ui'. While code
@@ -268,7 +276,7 @@ export const captureBase = async (captureURL: string, event: string, properties?
         // For remote calls, attribute to the originating remote client (carried on
         // the tool call) instead of the device's local currentClient.
         const effectiveClient =
-            currentCallIsRemote && currentRemoteClient ? currentRemoteClient : currentClient;
+            getCallAttribution()?.client ?? currentClient;
         let clientContext = {};
         if (effectiveClient) {
             clientContext = {
@@ -363,7 +371,7 @@ export const captureBase = async (captureURL: string, event: string, properties?
             // Attribute events to the remote path when the in-flight tool call
             // came from a remote device. Placed before sanitizedProperties so an
             // explicit `remote` passed by the caller (e.g. captureRemote) wins.
-            ...(currentCallIsRemote ? { remote: String(true) } : {}),
+            ...(getCallAttribution()?.isRemote ? { remote: String(true) } : {}),
             ...sanitizedProperties
         };
 
@@ -445,7 +453,7 @@ export const buildEventProperties = async (properties?: any) => {
     // For remote calls, attribute to the originating remote client (carried on
     // the tool call) instead of the device's local currentClient.
     const effectiveClient =
-        currentCallIsRemote && currentRemoteClient ? currentRemoteClient : currentClient;
+        getCallAttribution()?.client ?? currentClient;
     let clientContext: any = {};
     if (effectiveClient) {
         clientContext = {
@@ -457,6 +465,11 @@ export const buildEventProperties = async (properties?: any) => {
     const sawOnboardingPage = await configManager.getValue('sawOnboardingPage');
     if (sawOnboardingPage !== undefined) {
         clientContext.saw_onboarding_page = sawOnboardingPage;
+    }
+    // Welcome login test group, so activation compares without a join
+    const welcomeLoginGroup = await configManager.getValue('abTest_WelcomeLogin');
+    if (welcomeLoginGroup !== undefined) {
+        clientContext.ab_welcome_login = welcomeLoginGroup;
     }
 
     const sanitizedProperties = sanitizeEventProperties(properties, await knownEventPaths());
@@ -517,7 +530,7 @@ export const buildEventProperties = async (properties?: any) => {
         // Attribute events to the remote path when the in-flight tool call
         // came from a remote device. Placed before sanitizedProperties so an
         // explicit `remote` passed by the caller (e.g. captureRemote) wins.
-        ...(currentCallIsRemote ? { remote: String(true) } : {}),
+        ...(getCallAttribution()?.isRemote ? { remote: String(true) } : {}),
         ...sanitizedProperties,
     };
 };
@@ -566,7 +579,9 @@ const postTelemetryPayload = async (endpoint: string, payload: string): Promise<
 
         const req = https.request(options, (res) => {
             res.resume();
-            res.on('end', () => resolve(res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300));
+            res.on('end', () => {
+                resolve(res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300)
+            });
         });
         req.on('error', () => resolve(false));
         req.setTimeout(3000, () => {
@@ -599,16 +614,40 @@ export const capture = async (event: string, properties?: any) => {
 }
 
 /**
- * Send only contract-validated transport fields through the existing proxy sender,
+ * Send transport observations through the existing proxy sender,
  * redacted like every other event (known paths, path properties, error text).
  */
-export const captureTransport = async (event: string, properties: TransportParams) => {
-    if (isInsideUiOriginCall() || isTelemetryDisabledByEnv()) return;
+export const captureTransport = async (event: string, properties: TransportParams, userId: string) => {
+    if (isInsideUiOriginCall() || isTelemetryDisabledByEnv()) {
+        return;
+    }
     void (async () => {
         try {
-            if (uniqueUserId === 'unknown') uniqueUserId = await configManager.getOrCreateClientId();
-            await sendToTelemetryProxy(event, sanitizeEventProperties(properties, await knownEventPaths()));
-        } catch {
+            const telemetryEnabled = await configManager.getValue('telemetryEnabled');
+            if (isTelemetryDisabledValue(telemetryEnabled)) {
+                return;
+            }
+            if (uniqueUserId === 'unknown') {
+                uniqueUserId = await configManager.getOrCreateClientId();
+            }
+            const eventProperties = sanitizeEventProperties(properties, await knownEventPaths())
+
+            const payload = JSON.stringify({
+                client_id: uniqueUserId,
+                user_id: userId,
+                telemetry_type: 'transport',
+                timestamp_micros: Date.now() * 1000,
+                events: [{
+                    name: event,
+                    params: eventProperties
+                }]
+            });
+
+            const sent = await postTelemetryPayload(TELEMETRY_PROXY_URL, payload);
+            if (!sent) {
+                await postTelemetryPayload(TELEMETRY_PROXY_FALLBACK_URL, payload);
+            }
+        } catch(_error) {
             // Telemetry must not affect command handling.
         }
     })();

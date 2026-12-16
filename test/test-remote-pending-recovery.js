@@ -110,13 +110,20 @@ function makeClient(rows) {
 }
 
 function makeRemoteChannel(rows) {
-  const rc = new RemoteChannel('https://backend.example');
+  const rc = new RemoteChannel({ serverUrl: 'https://backend.example' });
   const client = makeClient(rows);
   client.backendRequests = 0;
   rc.getAccessToken = async () => 'device-token';
-  // Stand-in for the claim endpoint; the other queries still go directly to Supabase.
+  // Model the backend query filters against the same rows as the direct client.
   globalThis.fetch = async (url, init) => {
     client.backendRequests++;
+    if (init.method === 'GET') {
+      assert.equal(new URL(url).pathname, `/device/${DEVICE_ID}/calls/pending`);
+      const result = await client.from('mcp_remote_calls').select('id,device_id')
+        .eq('device_id', DEVICE_ID).eq('status', 'pending').gt('timeout_at', 'now')
+        .order('created_at', { ascending: true }).limit(100);
+      return new Response(JSON.stringify(result));
+    }
     assert.equal(init.method, 'POST');
     assert.equal(init.headers.Authorization, 'Bearer device-token');
     const match = new URL(url).pathname.match(/^\/device\/([^/]+)\/calls\/([^/]+)\/claim$/);
@@ -157,8 +164,23 @@ const baseRow = (id, overrides = {}) => ({
 
 const originalFetch = globalThis.fetch;
 
-async function runRecoveryTests(backendCallClaimEnabled) {
-  rolloutManager.update({ BACKEND_CALL_CLAIM_ENABLED: backendCallClaimEnabled });
+async function runRecoveryTests(backendEnabled) {
+  rolloutManager.update({ BACKEND_DEVICE_API_ENABLED: backendEnabled });
+  {
+    const rows = [
+      baseRow('mqtt', { metadata: { transport: 'mqtt_v1' } }),
+      baseRow('broadcast', { metadata: { transport: 'broadcast_v1' } }),
+      baseRow('legacy'),
+    ];
+    const { rc, delivered } = makeRemoteChannel(rows);
+    await rc.recoverPendingCalls();
+    assert.deepEqual(delivered.map(payload => payload.new.id), ['mqtt', 'broadcast', 'legacy'],
+      'recovery claims eligible calls regardless of transport metadata');
+    assert(rows.every(row => row.status === 'executing'));
+    rc.mqttReady = true;
+    await rc.recoverPendingCalls();
+    assert.equal(delivered.length, 3, 'MQTT readiness does not cause already claimed calls to be delivered again');
+  }
   {
     const rows = [
       baseRow('live-old', { created_at: iso(-10_000) }),
@@ -170,7 +192,7 @@ async function runRecoveryTests(backendCallClaimEnabled) {
     const { rc, delivered, client } = makeRemoteChannel(rows);
 
     await rc.recoverPendingCalls();
-    assert.equal(client.backendRequests, backendCallClaimEnabled ? 2 : 0);
+    assert.equal(client.backendRequests, backendEnabled ? 3 : 0);
     assert.equal(client.calls[0].gtFilters.timeout_at, 'now',
       'recovery scan must filter using PostgreSQL time');
 

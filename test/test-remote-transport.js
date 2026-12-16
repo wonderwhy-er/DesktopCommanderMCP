@@ -56,6 +56,12 @@ const makeChannelState = (state) => ({ state });
 // depends on a timer a test has stubbed.
 const realSetTimeout = globalThis.setTimeout;
 
+// How long a test waits for a fake write or call to settle. They settle within
+// their 20-50 ms fake latency or abort; a wait returns as soon as they do, so
+// only an implementation that never settles (the bugs here) waits this out,
+// and a loaded machine still meets it.
+const SETTLE_LIMIT_MS = 30_000;
+
 /** MCPDevice with the network and desktop edges stubbed. */
 function makeDevice({ claimResults = [] } = {}) {
   const device = new MCPDevice();
@@ -226,12 +232,16 @@ function makeFakeClient({ row = null, failFetches = 0, failClaims = 0, lostClaim
 }
 
 function makeRemoteChannel(opts = {}) {
-  rolloutManager.update({ BACKEND_CALL_CLAIM_ENABLED: true });
-  const rc = new RemoteChannel('https://backend.example/');
+  rolloutManager.update({ BACKEND_DEVICE_API_ENABLED: 'row' in opts });
+  const rc = new RemoteChannel({ serverUrl: 'https://backend.example' });
   const client = makeFakeClient(opts);
   rc.getAccessToken = async () => 'device-token';
   globalThis.fetch = async (url, init) => {
     client.lastRequest = { url, ...init };
+    if (init.method === 'GET') {
+      assert(new URL(url).pathname.endsWith('/calls/x'), 'read back through the backend');
+      return new Response(JSON.stringify(await client.from().select().eq().maybeSingle()));
+    }
     const match = new URL(url).pathname.match(/^\/device\/([^/]+)\/calls\/([^/]+)\/claim$/);
     assert(match, `unexpected backend URL: ${url}`);
     assert(init.method === 'POST');
@@ -279,6 +289,13 @@ await test('a lost DB claim (another process won) skips execution', async () => 
   const { device, executed } = makeDevice({ claimResults: [false] });
   await device.handleNewToolCall(payloadFor('call-c'));
   assert(executed.length === 0, `expected no execution, got ${executed.length}`);
+});
+
+await test('an unconfirmed claim does not suppress later recovery of the same call', async () => {
+  const { device, executed } = makeDevice({ claimResults: [false] });
+  await device.handleNewToolCall(payloadFor('retry'));
+  await device.handleNewToolCall({ ...payloadFor('retry'), claimed: true });
+  assert(executed.length === 1, 'execute only the recovered claim');
 });
 
 await test('a delivery the doorbell already claimed executes once without claiming again', async () => {
@@ -336,7 +353,7 @@ await test('the doorbell requests its call from the backend with the device toke
 for (const enabled of [undefined, false]) {
   await test(`a ${enabled === undefined ? 'missing' : 'disabled'} claim rollout keeps the original direct query`, async () => {
     const { rc, client } = makeRemoteChannel({ row: { id: 'x', status: 'pending' } });
-    rolloutManager.update(enabled === undefined ? {} : { BACKEND_CALL_CLAIM_ENABLED: enabled });
+    rolloutManager.update(enabled === undefined ? {} : { BACKEND_DEVICE_API_ENABLED: enabled });
     let tokenRequests = 0;
     rc.getAccessToken = async () => { tokenRequests++; return 'unused'; };
     const delivered = [];
@@ -350,16 +367,16 @@ for (const enabled of [undefined, false]) {
   });
 }
 
-await test('a rollout change during direct claim retry applies to the next call', async () => {
+await test('enabling the backend during a direct claim moves even the retry to the backend', async () => {
   const row = { id: 'x', status: 'pending' };
   const { rc, client } = makeRemoteChannel({ row, failClaims: 1 });
-  rolloutManager.update({ BACKEND_CALL_CLAIM_ENABLED: false });
-  rc.sleep = async () => { rolloutManager.update({ BACKEND_CALL_CLAIM_ENABLED: true }); };
+  rolloutManager.update({ BACKEND_DEVICE_API_ENABLED: false });
+  rc.sleep = async () => { rolloutManager.update({ BACKEND_DEVICE_API_ENABLED: true }); };
   const delivered = [];
   rc.onToolCall = value => delivered.push(value);
   await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
   assert(client.claims() === 2 && delivered.length === 1, 'the direct claim still retries transient errors');
-  assert(client.lastRequest === undefined, 'an in-flight claim keeps its selected route');
+  assert(client.lastRequest.url.endsWith('/calls/x/claim'), 'the retry uses the backend');
   row.id = 'next-call';
   row.status = 'pending';
   await rc.onDoorbell({ call_id: 'next-call', device_id: DEVICE_ID });
@@ -424,7 +441,18 @@ await test('a claim that reads back executing is never delivered — the claiman
   assert(delivered.length === 0, `an executing row must not be delivered, got ${delivered.length}`);
 });
 
-await test('every claim failing falls back to an unclaimed delivery', async () => {
+await test('failed backend claims do not dispatch or suppress a later successful claim', async () => {
+  const { rc, client } = makeRemoteChannel({ row: { id: 'x', status: 'pending' }, failClaims: 4 });
+  const delivered = [];
+  rc.onToolCall = p => delivered.push(p);
+  rc.sleep = async () => {};
+  await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
+  assert(delivered.length === 0 && client.claims() === 4, 'the read-back alone is not a claim');
+  await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
+  assert(delivered.length === 1 && delivered[0].claimed, 'recovery retries a still-pending call');
+});
+
+await test('a pending read-back requires a successful final backend claim', async () => {
   const { rc, client } = makeRemoteChannel({
     row: { id: 'x', status: 'pending', timeout_at: new Date(Date.now() + 60_000).toISOString() },
     failClaims: 3,
@@ -433,9 +461,22 @@ await test('every claim failing falls back to an unclaimed delivery', async () =
   rc.onToolCall = (p) => delivered.push(p);
   rc.sleep = () => Promise.resolve();
   await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
-  assert(client.claims() === 3 && client.attempts() === 1, 'three claims, then one fetch');
+  assert(client.claims() === 4 && client.attempts() === 1, 'three claims, one fetch, then a confirmed claim');
   assert(delivered.length === 1, 'the fetched pending row must be delivered');
-  assert(delivered[0].claimed !== true, 'device.ts must still claim it');
+  assert(delivered[0].claimed === true, 'confirmed before dispatch');
+});
+
+await test('fallback readback delivers pending rows regardless of transport metadata', async () => {
+  for (const transport of [undefined, 'broadcast_v1', 'mqtt_v1']) {
+    const { rc, client } = makeRemoteChannel({ row: { id: 'x', status: 'pending', metadata: { transport } }, failClaims: 3 });
+    rc.mqttReady = true;
+    rc.sleep = async () => {};
+    const delivered = [];
+    rc.onToolCall = payload => delivered.push(payload);
+    await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
+    assert(client.claims() === 4 && client.attempts() === 1, 'exercise all claim retries and the fallback read');
+    assert(delivered.length === 1, 'fallback must deliver the pending row regardless of transport metadata');
+  }
 });
 
 await test('doorbell with a missing row is a no-op', async () => {
@@ -566,7 +607,7 @@ await test('concurrent status writes stay ordered', async () => {
   await rc.statusWriteChain;
   // Let the deferred first write land even when the implementation does NOT
   // serialise, so this fails on ORDER — the actual bug — rather than on timing.
-  const deadline = Date.now() + 500;
+  const deadline = Date.now() + SETTLE_LIMIT_MS;
   while (client.completions.length < 2 && Date.now() < deadline) {
     await new Promise((r) => realSetTimeout(r, 5));
   }
@@ -592,7 +633,7 @@ await test("a heartbeat still in flight cannot land after a drop's 'offline'", a
   rc.syncReachabilityStatus();
   await heartbeat;
   await rc.statusWriteChain;
-  const deadline = Date.now() + 500;
+  const deadline = Date.now() + SETTLE_LIMIT_MS;
   while (client.completions.length < 2 && Date.now() < deadline) {
     await new Promise((r) => realSetTimeout(r, 5));
   }
@@ -617,10 +658,13 @@ await test('a Presence failure never writes the device row', async () => {
 });
 
 /** Resolves true once `promise` settles, false if it hasn't within `ms` */
-const settlesWithin = (promise, ms) => Promise.race([
-  promise.then(() => true, () => true),
-  new Promise((resolve) => realSetTimeout(() => resolve(false), ms)),
-]);
+const settlesWithin = (promise, ms) => {
+  let timer;
+  return Promise.race([
+    promise.then(() => true, () => true),
+    new Promise((resolve) => { timer = realSetTimeout(() => resolve(false), ms); }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 // A status PATCH sent down a half-open connection is never answered. It must
 // not keep readiness from being retried.
@@ -629,11 +673,13 @@ await test('a status write nothing answers cannot keep readiness from being retr
   rc.deviceRowWriteSignal = () => AbortSignal.timeout(50);
   rc.channel = { state: 'joined' };
 
-  const firstReturned = await settlesWithin(rc.markChannelReady(), 2000);
-  const retried = firstReturned && await settlesWithin(rc.markChannelReady(), 2000);
+  // The write aborts after 50 ms; without the abort it never returns
+  const firstReturned = await settlesWithin(rc.markChannelReady(), SETTLE_LIMIT_MS);
+  const retried = firstReturned && await settlesWithin(rc.markChannelReady(), SETTLE_LIMIT_MS);
+  const waited = `${SETTLE_LIMIT_MS / 1000} s`;
   assert(firstReturned && retried && rc.channelReady,
-    `a status write that was never answered ${firstReturned ? 'failed in time' : 'kept the readiness attempt waiting for 2 s'}`
-    + `${firstReturned ? `, and the retry after it ${retried ? 'finished' : 'waited behind it for 2 s'}` : ''}: `
+    `a status write that was never answered ${firstReturned ? 'failed in time' : `kept the readiness attempt waiting for ${waited}`}`
+    + `${firstReturned ? `, and the retry after it ${retried ? 'finished' : `waited behind it for ${waited}`}` : ''}: `
     + `ready ${rc.channelReady}. The health check retries readiness only once that attempt returns.`);
 });
 
@@ -681,11 +727,15 @@ await test('setOffline does not hang when getSession stalls', async () => {
   rc.client.supabaseUrl = undefined;
   rc.client.supabaseKey = undefined;
 
+  // setOffline gives up on the session after 500 ms (remote-channel.ts); a
+  // stalled getSession it waited for would keep it from ever settling
   let settled = false;
+  let limit;
   await Promise.race([
     rc.setOffline(DEVICE_ID).then(() => { settled = true; }),
-    new Promise((r) => setTimeout(r, 3000)),
+    new Promise((r) => { limit = setTimeout(r, SETTLE_LIMIT_MS); }),
   ]);
+  clearTimeout(limit);
   assert(settled, 'setOffline must settle rather than block the shutdown path');
 });
 

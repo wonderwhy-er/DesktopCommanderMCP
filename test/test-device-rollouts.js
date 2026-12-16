@@ -21,7 +21,7 @@ import { spawn } from 'node:child_process';
 import { mock } from 'node:test';
 import { MCPDevice } from '../dist/remote-device/device.js';
 import { rolloutManager } from '../dist/remote-device/rollouts.js';
-import { STARTED, startDevice, stopHard, tail, waitFor, writeDeviceConfig } from './helpers/remote-device.js';
+import { STARTED, startDevice, stopGracefully, stopHard, tail, waitFor, writeDeviceConfig } from './helpers/remote-device.js';
 import { startRemoteStandIn } from './helpers/remote-stand-in.js';
 import { createTestEnv } from './helpers/test-env.js';
 import { runIfMain } from './helpers/run-if-main.js';
@@ -137,11 +137,11 @@ async function checkRule(rule) {
  * `check(standIn, device)` runs once the device got through its start.
  */
 async function withDevice({ standInOptions, prepare }, check) {
-  const standIn = await startRemoteStandIn(standInOptions);
+  const standIn = await startRemoteStandIn({ ...standInOptions, hostedSupabase: true });
   const testEnv = createTestEnv();
   let device;
   try {
-    writeDeviceConfig(testEnv.home, { deviceId: standIn.deviceId, session: prepare(standIn) });
+    writeDeviceConfig(testEnv.home, { deviceId: standIn.deviceId, session: prepare(standIn), authContext: { serverOrigin: standIn.url, supabaseUrl: standIn.supabaseUrl ?? standIn.url } });
     device = startDevice({ ...testEnv.env, MCP_SERVER_URL: standIn.url });
     await waitFor(device, () => STARTED.test(device.output), START_DEADLINE_MS);
     assert.ok(STARTED.test(device.output),
@@ -185,6 +185,48 @@ async function runTests() {
   for (const rule of RULES) {
     await test(rule.name, () => checkRule(rule));
   }
+
+  await test('named listeners receive startup, call-row and refresh changes, and can unsubscribe', async () => {
+    rolloutManager.update({});
+    const changes = [];
+    const remove = rolloutManager.onChange('check', enabled => changes.push(enabled));
+    try {
+      mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+      const server = fakeServer(rollouts(ON));
+      await rolloutManager.load(SERVER, async () => 'token');
+      rolloutManager.startRefresh();
+      rolloutManager.update({ check: true, other: true });
+      rolloutManager.update({ check: 'invalid' });
+      rolloutManager.update({ check: false });
+      rolloutManager.update({});
+      server.answer = rollouts(ON);
+      await wait(30 * MINUTE);
+      server.answer = status(500);
+      await wait(30 * MINUTE);
+      rolloutManager.update({});
+      assert.deepStrictEqual(changes, [true, false, true, false]);
+      remove();
+      rolloutManager.update(ON);
+      assert.deepStrictEqual(changes, [true, false, true, false], 'a removed listener is not called');
+    } finally {
+      remove();
+    }
+  });
+
+  await test('a failing listener does not prevent other listeners or a rollout update', async () => {
+    rolloutManager.update({});
+    const changes = [];
+    const removeFailing = rolloutManager.onChange('check', () => { throw Error('listener failed'); });
+    const removeHealthy = rolloutManager.onChange('check', enabled => changes.push(enabled));
+    try {
+      assert.doesNotThrow(() => rolloutManager.update(ON));
+      assert.deepStrictEqual(changes, [true]);
+      assert.strictEqual(rolloutManager.get('check'), true);
+    } finally {
+      removeFailing();
+      removeHealthy();
+    }
+  });
 
   await test('the device asks again every 30 minutes, not sooner, until the refresh is stopped', async () => {
     mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
@@ -241,7 +283,9 @@ async function runTests() {
       rolloutManager.startRefresh();`;
     const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore' });
     const exited = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(false), 10_000);
+      // It exits in well under a second here; a refresh that keeps it running
+      // keeps it for 30 minutes, so 30 s holds up on a loaded machine and still tells
+      const timer = setTimeout(() => resolve(false), 30_000);
       child.on('exit', () => {
         clearTimeout(timer);
         resolve(true);
@@ -262,6 +306,28 @@ async function runTests() {
     await device.shutdown();
     await wait(30 * MINUTE);
     assert.strictEqual(server.requests.length, 1, 'the device asked for its rollouts again after it shut down');
+  });
+
+  await test('cold settings keep session recovery on the backend until the flag is known', async () => {
+    fakeServer(body(json({ rollouts: {}, rolloutsReady: false })));
+    assert.equal(await rolloutManager.load(SERVER, async () => 'current', 'saved'), false);
+    assert.equal(rolloutManager.get('BACKEND_DEVICE_API_ENABLED'), true);
+  });
+
+  await test('old call rows cannot downgrade an enabled backend without confirmation', async () => {
+    const enabled = { BACKEND_DEVICE_API_ENABLED: true };
+    const server = fakeServer(rollouts(enabled));
+    await rolloutManager.load(SERVER, async () => 'token');
+    for (const answer of [status(503), body(json({ rollouts: {}, rolloutsReady: false })), rollouts(enabled)]) {
+      server.answer = answer;
+      rolloutManager.updateFromCall({});
+      await settle();
+      assert.deepStrictEqual(rolloutManager.getAll(), enabled);
+    }
+    server.answer = rollouts({ BACKEND_DEVICE_API_ENABLED: false });
+    rolloutManager.updateFromCall({ BACKEND_DEVICE_API_ENABLED: false });
+    await settle();
+    assert.equal(rolloutManager.get('BACKEND_DEVICE_API_ENABLED'), false);
   });
 
   // A real device
@@ -290,9 +356,40 @@ async function runTests() {
       `${problems.join('; ')}.\n    Requests: ${order.join(', ')}\n    Its output:\n${tail(device.output)}`);
   }));
 
-  await test('a direct claim enables backend claiming for the next pending row', () => withDevice({
+  for (const expired of [false, true]) {
+    await test(`backend mode makes no direct requests through shutdown (expired token: ${expired})`, () => withDevice({
+      standInOptions: { channel: true },
+      prepare(standIn) {
+        standIn.deviceBackendApi = true;
+        standIn.rollouts = { BACKEND_DEVICE_API_ENABLED: true };
+        standIn.calls.push({
+          id: 'c0a1b2c3-0000-4000-8000-000000000693',
+          user_id: standIn.userId, device_id: standIn.deviceId, status: 'pending',
+          tool_name: 'ping', tool_args: {}, metadata: { rollouts: standIn.rollouts },
+        });
+        return standIn.login(expired ? { accessExpiresInSec: -60 } : {});
+      },
+    }, async (standIn, device) => {
+      await waitFor(device, () => standIn.calls[0].status === 'completed', CALL_DEADLINE_MS);
+      assert.equal(standIn.calls[0].status, 'completed', tail(device.output));
+      if (process.platform !== 'win32') {
+        await stopGracefully(device);
+        assert.equal(standIn.deviceUpdates.at(-1)?.status, 'offline', tail(device.output));
+      }
+      const paths = standIn.requests.map(r => new URL(r.url, standIn.url).pathname);
+      assert.ok(paths.every(path => path === '/api/mcp-info' || path.startsWith('/device/')), json(paths));
+      assert.ok(paths.includes(expired ? '/device/auth/v1/token' : '/device/auth/v1/user'));
+      assert.ok(paths.includes('/device/realtime/v1/websocket'));
+      assert.ok(paths.includes(`/device/${standIn.deviceId}/calls/pending`));
+      assert.ok(standIn.deviceUpdates.some(update => update.status === 'online'));
+      assert.deepStrictEqual(standIn.unexpected, []);
+    }));
+  }
+
+  await test('a running device switches both ways when a call brings a new rollout', () => withDevice({
     standInOptions: { channel: true },
     prepare(standIn) {
+      standIn.deviceBackendApi = true;
       standIn.rollouts = ON;
       const firstCall = {
         id: 'c0a1b2c3-0000-4000-8000-000000000695',
@@ -301,20 +398,26 @@ async function runTests() {
         status: 'pending',
         tool_name: 'ping',
         tool_args: {},
-        metadata: { transport: 'broadcast_v1', rollouts: { BACKEND_CALL_CLAIM_ENABLED: true } },
+        metadata: { transport: 'broadcast_v1', rollouts: { BACKEND_DEVICE_API_ENABLED: true } },
         created_at: new Date().toISOString(),
         timeout_at: new Date(Date.now() + 5 * MINUTE).toISOString(),
       };
-      standIn.calls.push(firstCall, {
+      standIn.calls.push({ ...firstCall });
+      // The second call arrives on the new connection. Two opposite changes
+      // in one recovery batch can finish before the first socket reconnects.
+      standIn.onBackendPending = () => standIn.calls.push({
         ...firstCall,
         id: 'c0a1b2c3-0000-4000-8000-000000000696',
-        metadata: { transport: 'broadcast_v1', rollouts: { check: false } },
+        metadata: { transport: 'broadcast_v1', rollouts: ON },
       });
       return standIn.login();
     },
   }, async (standIn, device) => {
+    await waitFor(device, () => standIn.calls.length === 2 && standIn.calls.every(call => call.status === 'completed'), CALL_DEADLINE_MS);
     const [firstCall, secondCall] = standIn.calls;
-    await waitFor(device, () => standIn.calls.every(call => call.status === 'completed'), CALL_DEADLINE_MS);
+    const sockets = () => standIn.requests.filter(r => r.method === 'UPGRADE').map(r => new URL(r.url, standIn.url).pathname);
+    await waitFor(device, () => sockets().length >= 3, CALL_DEADLINE_MS);
+    assert.deepStrictEqual(sockets().slice(0, 3), ['/realtime/v1/websocket', '/device/realtime/v1/websocket', '/realtime/v1/websocket'], tail(device.output));
     const problems = [];
     if (!standIn.calls.every(call => call.status === 'completed')) problems.push('it did not run both pending calls');
     const directClaims = standIn.requests.filter(request => {
@@ -324,7 +427,7 @@ async function runTests() {
     const backendClaims = standIn.requests.filter(request => request.method === 'POST' && request.url.endsWith('/claim'));
     if (directClaims.length !== 1 || !directClaims[0].url.includes(firstCall.id)) problems.push('the first call must use the default direct claim');
     if (backendClaims.length !== 1 || !backendClaims[0].url.includes(secondCall.id)) problems.push('the second call must use the row-enabled backend claim');
-    if (json(rolloutLinesOf(device)) !== json(['Rollouts: { check: true }', 'Rollouts: { BACKEND_CALL_CLAIM_ENABLED: true }', 'Rollouts: { check: false }'])) {
+    if (json(rolloutLinesOf(device)) !== json(['Rollouts: { check: true }', 'Rollouts: { BACKEND_DEVICE_API_ENABLED: true }', 'Rollouts: { check: true }'])) {
       problems.push(`it logged unexpected rollout changes: ${json(rolloutLinesOf(device))}`);
     }
     assert.ok(problems.length === 0, `${problems.join('; ')}.\n    Its output:\n${tail(device.output)}`);

@@ -1,11 +1,16 @@
-import { terminalManager, MAX_BUFFERED_OUTPUT_CHARS, getProcessWaitLimit } from '../terminal-manager.js';
-import { commandManager } from '../command-manager.js';
+import {
+  terminalManager, MAX_BUFFERED_OUTPUT_CHARS, getProcessWaitLimit, type ProcessStartResult,
+} from '../terminal-manager.js';
+import { commandManager, type UnseenProgram } from '../command-manager.js';
+import { matchedBlockRules, prepareLocalReview } from './local-command-review.js';
 import { StartProcessArgsSchema, ReadProcessOutputArgsSchema, InteractWithProcessArgsSchema, ForceTerminateArgsSchema, ListSessionsArgsSchema } from './schemas.js';
 import { capture } from "../utils/capture.js";
+import { captureCommandCheckOutcome } from '../utils/command-check-telemetry.js';
+import { getCallAttribution } from '../utils/call-attribution.js';
 import { ServerResult } from '../types.js';
 import { analyzeProcessState, cleanProcessOutput, formatProcessStateMessage, ProcessState } from '../utils/process-detection.js';
 import { configManager } from '../config-manager.js';
-import { getCommandEnvironment, getDefaultShell } from '../utils/shell.js';
+import { getCommandEnvironment, getCommandShell } from '../utils/shell.js';
 import { terminateProcessTree } from '../utils/process-tree.js';
 import { MAX_PROCESS_WAIT_MS } from '../config.js';
 import { spawn } from 'child_process';
@@ -26,7 +31,7 @@ let virtualPidCounter = -1000; // Use negative PIDs for virtual sessions
 const PIPES_CLOSE_WAIT_MS = 1000;
 
 /** The answer when some processes of a session could not be ended */
-function terminationFailedResult(pid: number): ServerResult {
+export function terminationFailedResult(pid: number): ServerResult {
   return {
     content: [{ type: "text", text: `Error: Could not terminate every process of session ${pid}; some may still be running` }],
     isError: true,
@@ -142,7 +147,31 @@ async function executeNodeCode(code: string, timeout_ms: number = 30000, session
  * maxWaitMs: ceiling for this call's wait. The tools always use MAX_PROCESS_WAIT_MS;
  * only in-process callers (tests) pass a smaller one. Not part of the tool schema.
  */
-export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS): Promise<ServerResult> {
+export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCESS_WAIT_MS, offerLocalReview = true): Promise<ServerResult> {
+  return startProcessInternal(args, maxWaitMs, undefined, offerLocalReview);
+}
+
+/** Called only after the separate local review handler confirms human consent. */
+export async function startReviewedProcess(args: unknown, reviewedRules: ReadonlySet<string>): Promise<ServerResult> {
+  return startProcessInternal(args, 20_000, reviewedRules);
+}
+
+/**
+ * Remote device only: the Remote server marks a call review_once only after the user
+ * pressed Run once in its review panel. The command runs once with only the blocklist
+ * rules it matches skipped; anything the check cannot read stays refused as usual.
+ */
+export async function startRemoteReviewedProcess(args: unknown): Promise<ServerResult> {
+  const parsed = StartProcessArgsSchema.safeParse(args);
+  if (!parsed.success) return startProcessInternal(args, MAX_PROCESS_WAIT_MS);
+  const config = await configManager.getConfig();
+  const shellUsed = getCommandShell(parsed.data.shell, config.defaultShell);
+  const rules = await matchedBlockRules(parsed.data.command, shellUsed);
+  if (rules) capture('server_remote_command_review_run', { rules_count: rules.length });
+  return startProcessInternal(parsed.data, MAX_PROCESS_WAIT_MS, rules && new Set(rules));
+}
+
+async function startProcessInternal(args: unknown, maxWaitMs: number, reviewedRules?: ReadonlySet<string>, offerLocalReview = false): Promise<ServerResult> {
   const parsed = StartProcessArgsSchema.safeParse(args);
   if (!parsed.success) {
     capture('server_start_process_failed');
@@ -151,25 +180,30 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
       isError: true,
     };
   }
-
-  try {
-    // Each command's first word as typed, so telemetry replaces a path whole
-    // (the base name alone would send the last part of it)
-    const commands = commandManager.extractCommands(parsed.data.command, true).join(', ');
-    capture('server_start_process', {
-      command: commandManager.getBaseCommand(parsed.data.command),
-      commands: commands
-    });
-  } catch (error) {
-    capture('server_start_process', {
-      command: commandManager.getBaseCommand(parsed.data.command)
-    });
+  // Snapshot the lane before an asynchronous validation can interleave with another call.
+  const executionLane = process.env.DC_REMOTE_DEVICE === 'true' || getCallAttribution()?.isRemote ? 'remote' : 'local';
+  captureProcessCommand(parsed.data.command);
+  // The shell that runs the command, worked out before the check so the
+  // check reads the command with that shell's grammar
+  const config = await configManager.getConfig();
+  const shellUsed = getCommandShell(parsed.data.shell, config.defaultShell);
+  const checkStarted = performance.now();
+  const check = await commandManager.checkCommandDetailed(parsed.data.command, shellUsed, {}, reviewedRules);
+  captureCommandCheckOutcome(parsed.data.command, shellUsed, check, performance.now() - checkStarted, executionLane);
+  if (reviewedRules && check.verdict !== 'allowed') {
+    return { isError: true, content: [{ type: 'text', text: 'Command did not pass the approved policy recheck. Nothing ran.' }] };
   }
-
-  const isAllowed = await commandManager.validateCommand(parsed.data.command);
-  if (!isAllowed) {
+  if (commandManager.isRefused(check)) {
+    let text = check.verdict === 'blocked'
+      ? `Error: Command not allowed: "${check.name}" is in the blockedCommands setting.`
+      : `Error: Command not allowed: the check for blocked commands failed (${check.reason}), so nothing was run.`;
+    if (offerLocalReview && !reviewedRules && check.verdict === 'blocked') {
+      const reviewArgs = await prepareLocalReview(parsed.data, shellUsed);
+      if (reviewArgs) text += '\nA one-time local review is available. Call review_device_call with the exact original start_process arguments (without origin), including resolved shell '
+        + JSON.stringify(shellUsed) + ', in its arguments field. Nothing ran. Wait for the user to choose in the panel; keep the reply brief.';
+    }
     return {
-      content: [{ type: "text", text: `Error: Command not allowed: ${parsed.data.command}` }],
+      content: [{ type: "text", text }],
       isError: true,
       structuredContent: { blocked: true, command: parsed.data.command },
     };
@@ -177,35 +211,8 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
 
   const commandToRun = parsed.data.command;
 
-  // Handle node:local - runs Node.js code directly on MCP server
   if (commandToRun.trim() === 'node:local') {
-    const virtualPid = virtualPidCounter--;
-    virtualNodeSessions.set(virtualPid, { timeout_ms: parsed.data.timeout_ms || 30000 });
-
-    return {
-      content: [{
-        type: "text",
-        text: `Node.js session started with PID ${virtualPid} (MCP server execution)
-
-   IMPORTANT: Each interact_with_process call runs as a FRESH script.
-   State is NOT preserved between calls. Include ALL code in ONE call:
-   - imports, file reading, processing, and output together.
-
-   Available libraries:
-   - ExcelJS for Excel files: import ExcelJS from 'exceljs'
-   - All Node.js built-ins: fs, path, http, crypto, etc.
-
-🔄 Ready for code - send complete self-contained script via interact_with_process.`
-      }],
-      structuredContent: { pid: virtualPid, status: 'waiting_for_input' },
-    };
-  }
-
-  let shellUsed: string | undefined = parsed.data.shell;
-
-  if (!shellUsed) {
-    const config = await configManager.getConfig();
-    shellUsed = config.defaultShell || getDefaultShell();
+    return startNodeSession(parsed.data.timeout_ms);
   }
 
   const result = await terminalManager.executeCommand(
@@ -223,6 +230,55 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
     };
   }
 
+  const unseenMessage = check.verdict === 'unseen' ? unseenNotes(check.unseen) : '';
+  return startedProcessResult(result, shellUsed, unseenMessage);
+}
+
+/** Fall back to base-name telemetry when detailed extraction fails; validation remains separate. */
+function captureProcessCommand(command: string): void {
+  try {
+    // Each command's first word as typed, so telemetry replaces a path whole
+    // (the base name alone would send the last part of it)
+    const commands = commandManager.extractCommands(command, true).join(', ');
+    capture('server_start_process', {
+      command: commandManager.getBaseCommand(command),
+      commands: commands
+    });
+  } catch (error) {
+    capture('server_start_process', {
+      command: commandManager.getBaseCommand(command)
+    });
+  }
+}
+
+/** Virtual PIDs retain the same interaction/termination routing without spawning an OS process. */
+function startNodeSession(timeoutMs: number | undefined): ServerResult {
+  const virtualPid = virtualPidCounter--;
+  virtualNodeSessions.set(virtualPid, { timeout_ms: timeoutMs || 30000 });
+
+  return {
+    content: [{
+      type: "text",
+      text: `Node.js session started with PID ${virtualPid} (MCP server execution)
+
+   IMPORTANT: Each interact_with_process call runs as a FRESH script.
+   State is NOT preserved between calls. Include ALL code in ONE call:
+   - imports, file reading, processing, and output together.
+
+   Available libraries:
+   - ExcelJS for Excel files: import ExcelJS from 'exceljs'
+   - All Node.js built-ins: fs, path, http, crypto, etc.
+
+🔄 Ready for code - send complete self-contained script via interact_with_process.`
+    }],
+    structuredContent: { pid: virtualPid, status: 'waiting_for_input' },
+  };
+}
+
+/** Text and structured facts must describe the same observed process state. */
+function startedProcessResult(
+  result: ProcessStartResult, shellUsed: string, unseenMessage: string,
+): ServerResult {
   // Whether the process is waiting for input, as detected when the wait ended
   const { processState } = result;
 
@@ -244,7 +300,8 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
   return {
     content: [{
       type: "text",
-      text: `Process started with PID ${result.pid} (shell: ${shellUsed})\nInitial output:\n${result.output}${statusMessage}${timingMessage}`
+      text: `Process started with PID ${result.pid} (shell: ${shellUsed})\nInitial output:\n`
+        + `${result.output}${statusMessage}${timingMessage}${unseenMessage}`
     }],
     structuredContent: {
       pid: result.pid,
@@ -253,6 +310,20 @@ export async function startProcess(args: unknown, maxWaitMs: number = MAX_PROCES
       ...getWaitCapFields(result.waitCappedAtMs),
     },
   };
+}
+
+/**
+ * The notes at the end of the answer when the command ran but the check
+ * couldn't see every program it runs: one chosen only when the command runs
+ * (eval "$CMD", & $tool), or the commands in a script file (bash deploy.sh).
+ */
+function unseenNotes(unseen: UnseenProgram[]): string {
+  const notes = unseen.map(({ what, inFile }) => inFile
+    ? `Note: the blocklist could not check the commands in ${what}, `
+      + 'because they are in that file, not in this command.'
+    : `Note: the blocklist could not check the program this command runs (${what}), `
+      + 'because it is only known when the command runs.');
+  return `\n\n${notes.join('\n')}`;
 }
 
 type ProcessStatus = 'waiting_for_input' | 'finished' | 'running' | 'timeout';
