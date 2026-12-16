@@ -2,12 +2,12 @@ import path from 'path';
 import fs from 'fs';
 import {configManager} from './config-manager.js';
 import {capture} from "./utils/capture.js";
-import {getCommandShell, getShellType, isShellAvailable, programName, resolveShellPath, type ShellType}
-    from './utils/shell.js';
+import {getShellType, isShellAvailable, programName, resolveShellPath, type ShellType} from './utils/shell.js';
 import {sameShellTexts, shellRuns} from './utils/inline-shells.js';
 import {shellScriptFiles} from './utils/shell-script-files.js';
 import {readPosixCommands} from './utils/posix-commands.js';
-import {PowerShellHelperError, readPowerShellCommands} from './utils/powershell-commands.js';
+import {guessPowerShellPrograms, PowerShellHelperError, readPowerShellCommands, type PowerShellHelperFailure}
+    from './utils/powershell-commands.js';
 import {readCmdCommands} from './utils/cmd-commands.js';
 import {withStartedPrograms} from './utils/command-wrappers.js';
 import {IncompleteArgumentsError, requireCompleteArguments,
@@ -39,36 +39,32 @@ export type DetailedCommandCheck = (
   | (Extract<CommandCheck, { verdict: 'blocked' }> & { detectedExecutable: string; reader: ShellType })
   | (Extract<CommandCheck, { verdict: 'failed' }> & { failureCategory: CommandCheckFailureCategory; reader: ShellType })
 ) & {
-  /** The PowerShell helper failed, so the answer comes from searchBlockedNames */
-  nameSearch?: true;
+  /** How the PowerShell helper failed, when it did: the answer, or a nested one, comes from searchBlockedNames */
+  helperFailure?: PowerShellHelperFailure;
 };
 
 /** A check's answer without the diagnostics only start_process telemetry uses */
 function withoutDiagnostics(check: DetailedCommandCheck): CommandCheck {
-  if (check.verdict === 'allowed') return { verdict: 'allowed' };
   if (check.verdict === 'blocked') return { verdict: 'blocked', name: check.name };
   if (check.verdict === 'failed') return { verdict: 'failed', reason: check.reason };
-  return check;
+  if (check.verdict === 'unseen') return { verdict: 'unseen', unseen: check.unseen };
+  return { verdict: 'allowed' };
 }
 
-/** Splits a command's text into words for searchBlockedNames: at spaces, quotes, and shell punctuation */
-const NAME_SEARCH_SEPARATORS = /[\s;|&(){}\[\]<>"'`,=]+/;
-
 /**
- * The answer when the PowerShell helper fails: a blocklist name written as a word anywhere in the text
- * blocks the command, so the user still gets the review; otherwise the command runs. A name hidden by
- * quoting (s''c) gets through, as a program the check can't see does in any call.
+ * The answer when the PowerShell helper fails: a blocklist name where a program starts (see
+ * guessPowerShellPrograms) blocks the command, so the user still gets the review; otherwise the command runs.
+ * A name hidden by quoting (s''c) or started by another program (cmd /c sc) gets through, as a program the
+ * check can't see does in any call.
  */
-function searchBlockedNames(command: string, entries: string[], shellType: ShellType,
-                            reviewedRules: ReadonlySet<string>): DetailedCommandCheck {
-    const words = new Set(command.split(NAME_SEARCH_SEPARATORS)
-        .filter((word) => word !== '')
-        .map((word) => programName(word, shellType)));
+function searchBlockedNames(command: string, entries: string[], reviewedRules: ReadonlySet<string>,
+                            failure: PowerShellHelperFailure): DetailedCommandCheck {
+    const programs = new Set(guessPowerShellPrograms(command).map((word) => programName(word, 'powershell')));
     const entry = entries.find((candidate) =>
-        !reviewedRules.has(candidate) && words.has(programName(candidate, shellType)));
-    if (entry === undefined) return { verdict: 'allowed', nameSearch: true };
-    return { verdict: 'blocked', name: entry, detectedExecutable: programName(entry, shellType),
-        reader: shellType, nameSearch: true };
+        !reviewedRules.has(candidate) && programs.has(programName(candidate, 'powershell')));
+    if (entry === undefined) return { verdict: 'allowed', helperFailure: failure };
+    return { verdict: 'blocked', name: entry, detectedExecutable: programName(entry, 'powershell'),
+        reader: 'powershell', helperFailure: failure };
 }
 
 /** Something in a command that hides the program it runs from the check */
@@ -497,11 +493,14 @@ class CommandManager {
             // set_config_value checks only that the list is an array
             const entries = blockedCommands.filter((entry): entry is string => typeof entry === 'string');
             const reading = await this.readCommands(command, shell, options).catch((error: unknown) => {
-                if (error instanceof PowerShellHelperError) return undefined;
+                if (error instanceof PowerShellHelperError) return error;
                 throw error;
             });
             // A slow or broken PowerShell helper is not the command's fault: it doesn't refuse the command
-            if (reading === undefined) return searchBlockedNames(command, entries, shellType, reviewedRules);
+            if (reading instanceof PowerShellHelperError) {
+                console.error(`${reading.message}: checking the command's program names without PowerShell`);
+                return searchBlockedNames(command, entries, reviewedRules, reading.failure);
+            }
             // A parse error is the command's fault, not the server's, so it isn't logged or sent
             if (reading.parseError !== undefined) {
                 return shellType === 'powershell'
@@ -520,6 +519,8 @@ class CommandManager {
             }
             const unseen: UnseenProgram[] = [];
             let unreadable: DetailedCommandCheck | undefined;
+            // A nested PowerShell text the name search answered (bash -c "pwsh -c '...'"): telemetry still says so
+            let helperFailure: Pick<DetailedCommandCheck, 'helperFailure'> = {};
             for (const found of running) {
                 unseen.push(...this.findUnseen([found], shellType));
                 const run = shellRuns(found, shellType);
@@ -548,10 +549,12 @@ class CommandManager {
                     if (inner.verdict === 'blocked') return inner;
                     if (inner.verdict === 'failed') unreadable ??= inner;
                     if (inner.verdict === 'unseen') unseen.push(...inner.unseen);
+                    if (inner.helperFailure) helperFailure = { helperFailure: inner.helperFailure };
                 }
             }
-            if (unreadable) return unreadable;
-            return unseen.length > 0 ? { verdict: 'unseen', unseen } : { verdict: 'allowed' };
+            if (unreadable) return { ...unreadable, ...helperFailure };
+            if (unseen.length > 0) return { verdict: 'unseen', unseen, ...helperFailure };
+            return { verdict: 'allowed', ...helperFailure };
         } catch (error) {
             if (error instanceof IncompleteArgumentsError) return { verdict: 'failed', reason: error.message, failureCategory: 'incomplete_arguments', reader: shellType };
             const reason = error instanceof Error ? error.message : String(error);
@@ -562,22 +565,6 @@ class CommandManager {
             // Fail closed: deny the command if validation encounters an error.
             // This prevents a config read failure from bypassing all command filtering.
             return { verdict: 'failed', reason, failureCategory, reader: shellType };
-        }
-    }
-
-    /**
-     * Starts the PowerShell helper for the default shell, so the first command doesn't wait for PowerShell to
-     * start. Nothing else waits for this.
-     */
-    async startPowerShellHelper(): Promise<void> {
-        try {
-            const config = await configManager.getConfig();
-            const shell = getCommandShell(undefined, config.defaultShell);
-            if (getShellType(shell) !== 'powershell' || !isShellAvailable(shell)) return;
-            await this.readCommands('$null', shell);
-        } catch {
-            // A helper that can't start or answer here fails the first check's read the same way, and that
-            // check falls back to searchBlockedNames; an untrusted PowerShell is refused there as before
         }
     }
 

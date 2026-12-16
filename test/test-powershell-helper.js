@@ -40,11 +40,15 @@ process.stdin.on('data', (chunk) => {
   process.stdout.write(JSON.stringify({ id, token, commands: [], functions: [] }) + '\\n');
 });`;
 
-/** Reads with `helper`, expects it to fail with `message` after `limitMs`, and the helper's process to be stopped */
-async function expectTimeout(helper, limitMs, message) {
+/**
+ * Reads with `helper`, expects it to fail with `message` and `failure` after `limitMs`, and the helper's process to
+ * be stopped
+ */
+async function expectTimeout(helper, limitMs, message, failure) {
   const started = Date.now();
   await assert.rejects(helper.read('Get-Date'), (error) => {
     assert.strictEqual(error.message, message);
+    assert.strictEqual(error.failure, failure);
     return true;
   });
   const waited = Date.now() - started;
@@ -100,11 +104,12 @@ export default async function runTests() {
   const answersOnce = new PowerShellHelper(process.execPath, ['-e', ANSWERS_FIRST_REQUEST_ONLY]);
   const first = await answersOnce.read('Get-Date');
   assert.deepStrictEqual(first, { commands: [], functions: [] }, 'the stand-in answers its first request');
-  await expectTimeout(answersOnce, HELPER_TIMEOUT_MS, 'PowerShell did not answer in 5 seconds');
+  await expectTimeout(answersOnce, HELPER_TIMEOUT_MS, 'PowerShell did not answer in 5 seconds', 'answer_timeout');
 
   console.log('Test 4: a helper that never answers fails its first check after 15 seconds, its start included');
   const neverAnswers = new PowerShellHelper(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)']);
-  await expectTimeout(neverAnswers, HELPER_START_TIMEOUT_MS, 'PowerShell did not answer in 15 seconds');
+  await expectTimeout(
+    neverAnswers, HELPER_START_TIMEOUT_MS, 'PowerShell did not answer in 15 seconds', 'start_timeout');
 
   return true;
 }

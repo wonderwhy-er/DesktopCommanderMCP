@@ -277,8 +277,18 @@ function commandLineWords(text: string): Pick<FoundCommand, 'words' | 'written'>
   }
 }
 
+/** How the helper failed: telemetry sends it, so a check the helper failed stays visible */
+export type PowerShellHelperFailure = 'start_timeout' | 'answer_timeout' | 'ended' | 'could_not_start';
+
 /** The helper didn't answer in time, couldn't start, or ended: the helper's failure, not the command's */
-export class PowerShellHelperError extends Error {}
+export class PowerShellHelperError extends Error {
+  readonly failure: PowerShellHelperFailure;
+
+  constructor(message: string, failure: PowerShellHelperFailure) {
+    super(message);
+    this.failure = failure;
+  }
+}
 
 interface PendingRequest {
   resolve: (reading: CommandReading) => void;
@@ -320,12 +330,13 @@ export class PowerShellHelper {
   /** The time limit for the oldest waiting request: longer while the helper hasn't answered since it started */
   private startTimeLimit(): NodeJS.Timeout {
     const limitMs = this.answered ? HELPER_TIMEOUT_MS : HELPER_START_TIMEOUT_MS;
-    return setTimeout(() => this.fail(`PowerShell did not answer in ${limitMs / 1000} seconds`), limitMs);
+    const failure = this.answered ? 'answer_timeout' : 'start_timeout';
+    return setTimeout(() => this.fail(`PowerShell did not answer in ${limitMs / 1000} seconds`, failure), limitMs);
   }
 
   /** Ends the helper process. The next read starts a new one. */
   stop(): void {
-    this.fail('the PowerShell helper was stopped');
+    this.fail('the PowerShell helper was stopped', 'ended');
   }
 
   private start(): ChildProcess {
@@ -351,8 +362,9 @@ export class PowerShellHelper {
     child.stderr?.resume();
     // Writing to a helper that just ended fails; the 'exit' event below rejects that read
     child.stdin?.on('error', () => {});
-    child.on('error', (error) => this.ended(child, `PowerShell could not start: ${error.message}`));
-    child.on('exit', (code, signal) => this.ended(child, `PowerShell ended before it answered (${signal ?? `exit code ${code}`})`));
+    child.on('error', (error) => this.ended(child, `PowerShell could not start: ${error.message}`, 'could_not_start'));
+    child.on('exit', (code, signal) =>
+      this.ended(child, `PowerShell ended before it answered (${signal ?? `exit code ${code}`})`, 'ended'));
     // The helper never keeps Desktop Commander running; a waiting read's timer does until it's answered
     child.unref();
     // The pipes are sockets: unref() keeps them from holding Desktop Commander open
@@ -398,11 +410,11 @@ export class PowerShellHelper {
   }
 
   /** The helper process ended or failed to start: every waiting read fails, and the next read starts a new one */
-  private ended(child: ChildProcess, reason: string): void {
-    if (child === this.child) this.fail(reason);
+  private ended(child: ChildProcess, reason: string, failure: PowerShellHelperFailure): void {
+    if (child === this.child) this.fail(reason, failure);
   }
 
-  private fail(reason: string): void {
+  private fail(reason: string, failure: PowerShellHelperFailure): void {
     const child = this.child;
     this.child = undefined;
     clearTimeout(this.timer);
@@ -410,7 +422,7 @@ export class PowerShellHelper {
     child?.kill();
     const waiting = [...this.pending.values()];
     this.pending.clear();
-    for (const request of waiting) request.reject(new PowerShellHelperError(reason));
+    for (const request of waiting) request.reject(new PowerShellHelperError(reason, failure));
   }
 }
 
@@ -483,4 +495,81 @@ export function readPowerShellCommands(command: string, shell: string): Promise<
 /** The process ids of the helpers running now, for tests */
 export function runningPowerShellHelpers(): number[] {
   return [...helpers.values()].map((helper) => helper.pid).filter((pid): pid is number => pid !== undefined);
+}
+
+/** After one of these the next word is a program: a statement or pipeline break, the call operator &, a group */
+const PROGRAM_STARTS = new Set([';', '|', '&', '(', '{', '\n', '\r']);
+/** A word ends at one of these too, but the next word is the same kind as the one before */
+const WORD_ENDS = /[\s)},<>=]/;
+/** Start-Process and its aliases: the first word after them that isn't a parameter is a program */
+const START_PROCESS = new Set(['start-process', 'start', 'saps']);
+/** A subexpression in a double-quoted string runs its commands: "state: $(sc query)" */
+const SUBEXPRESSION = /\$\(([^()]*)\)/g;
+
+/** What the next word of a command is: a program, a program even when quoted (after & or .), what Start-Process
+ * starts (unless it's a parameter), or an argument */
+type NextWord = 'program' | 'call' | 'started' | 'argument';
+
+/**
+ * The programs a PowerShell command runs, read without PowerShell, for when the helper fails: the first word of
+ * each statement, pipeline stage, group and script block, the word after & and ., what Start-Process starts, and
+ * the same inside "$(...)". A $variable before it is skipped ($out = sc query). An argument is never a program
+ * (git init, cd C:\repos\net), so a program another program starts is missed (cmd /c sc).
+ */
+export function guessPowerShellPrograms(command: string): string[] {
+  const programs: string[] = [];
+  let next: NextWord = 'program';
+  for (const word of commandWords(command)) {
+    if (word.startsWith('"')) {
+      for (const [, inner] of word.matchAll(SUBEXPRESSION)) programs.push(...guessPowerShellPrograms(inner));
+    }
+    const read = readWord(word, next);
+    if (read.program !== undefined) programs.push(read.program);
+    next = read.next;
+  }
+  return programs;
+}
+
+/** One word of guessPowerShellPrograms: the program it names, if any, and what the word after it is */
+function readWord(word: string, next: NextWord): { program?: string; next: NextWord } {
+  if (PROGRAM_STARTS.has(word)) return { next: word === '&' ? 'call' : 'program' };
+  if (next === 'argument') return { next };
+  if (next === 'started' && word.startsWith('-')) return { next };
+  if (next === 'program' && word.startsWith('$')) return { next };
+  // A string where a command starts is a value, not a program: $mode = "init"
+  if (next === 'program' && /^["']/.test(word)) return { next: 'argument' };
+  if (word === '.') return { next: 'call' };
+  const program = word.replace(/["']/g, '');
+  return { program, next: START_PROCESS.has(program.toLowerCase()) ? 'started' : 'argument' };
+}
+
+/**
+ * A command's words and the PROGRAM_STARTS between them. A quoted word keeps its quotes, a backtick escapes the
+ * next character, and a comment is skipped.
+ */
+function commandWords(command: string): string[] {
+  const words: string[] = [];
+  let word = '';
+  let quote = '';
+  for (let at = 0; at < command.length; at++) {
+    const char = command[at];
+    if (quote === '' && (PROGRAM_STARTS.has(char) || WORD_ENDS.test(char))) {
+      if (word !== '') words.push(word);
+      word = '';
+      if (PROGRAM_STARTS.has(char)) words.push(char);
+    } else if (char === '`' && quote !== "'") {
+      word += command.slice(at, at + 2);
+      at++;
+    } else if (char === '#' && quote === '' && word === '') {
+      // A comment, to the end of the line: "# stop the service (net)" names no program
+      const end = command.indexOf('\n', at);
+      at = end === -1 ? command.length : end - 1;
+    } else {
+      if (quote === '' && (char === '"' || char === "'")) quote = char;
+      else if (char === quote) quote = '';
+      word += char;
+    }
+  }
+  if (word !== '') words.push(word);
+  return words;
 }

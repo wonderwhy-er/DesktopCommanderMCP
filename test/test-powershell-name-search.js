@@ -1,6 +1,7 @@
 /**
  * When the PowerShell helper fails (doesn't answer in time, can't start, or ends), the command check doesn't refuse
- * the command: it searches the text for blocklist names. A stand-in pwsh that exits at once makes every read fail.
+ * the command: it looks for blocklist names where a program starts. A stand-in pwsh that exits at once makes every
+ * read fail.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,6 +17,7 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
   let configManager;
   let startProcess;
   let commandCheckProperties;
+  let PowerShellHelper;
   let pwsh;
 
   before(async () => {
@@ -28,18 +30,26 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
     ({ configManager } = await import('../dist/config-manager.js'));
     ({ startProcess } = await import('../dist/tools/improved-process-tools.js'));
     ({ commandCheckProperties } = await import('../dist/utils/command-check-telemetry.js'));
-    await configManager.setValue('blockedCommands', ['sc', 'sudo']);
+    ({ PowerShellHelper } = await import('../dist/utils/powershell-commands.js'));
+    await configManager.setValue('blockedCommands', ['sc', 'sudo', 'init', 'format', 'net']);
   });
 
-  test('a command with no blocked name runs, and telemetry says the name search answered', async () => {
+  test('a command with no blocked name runs, and telemetry says how the helper failed', async () => {
     const check = await commandManager.checkCommandDetailed('Write-Output hello', pwsh);
     assert.equal(check.verdict, 'allowed', JSON.stringify(check));
-    assert.equal(check.nameSearch, true);
-    assert.equal(commandCheckProperties('Write-Output hello', pwsh, check, 1, 'remote').name_search, true);
+    assert.equal(check.helperFailure, 'ended');
+    const properties = commandCheckProperties('Write-Output hello', pwsh, check, 1, 'remote');
+    assert.equal(properties.name_search, true);
+    assert.equal(properties.helper_failure, 'ended');
+  });
+
+  test('a helper that cannot start fails as could_not_start', async () => {
+    const missing = new PowerShellHelper(path.join(createTempDir('dc-test-no-pwsh-'), 'pwsh'), []);
+    await assert.rejects(missing.read('Get-Date'), (error) => error.failure === 'could_not_start');
   });
 
   // Without .exe: only on Windows is sc.exe the program sc, in the name search as in the full check
-  test('a blocked name anywhere in the command still blocks it, with the refusal that offers Run once', async () => {
+  test('a blocked program after ; still blocks, with the refusal that offers Run once', async () => {
     const command = 'cd C:\\app; sc create MyService binPath= C:\\app\\svc.exe';
     assert.deepEqual(await commandManager.checkCommand(command, pwsh), { verdict: 'blocked', name: 'sc' });
     const refusal = await startProcess({ command, shell: pwsh, timeout_ms: 1000 });
@@ -47,10 +57,28 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
     assert.ok(refusal.content[0].text.includes('"sc" is in the blockedCommands setting'), refusal.content[0].text);
   });
 
-  test('a name in quotes or a full path counts; a longer word that contains it does not', async () => {
-    const quoted = await commandManager.checkCommand('Start-Process "C:\\Windows\\System32\\sc" -Wait', pwsh);
-    assert.deepEqual(quoted, { verdict: 'blocked', name: 'sc' });
-    assert.equal((await commandManager.checkCommand('Write-Output scanner sudoku', pwsh)).verdict, 'allowed');
+  test('every place a program starts counts', async () => {
+    for (const command of [
+      'Start-Process "C:\\Windows\\System32\\sc" -Wait',
+      'Start-Process -FilePath sc -ArgumentList query',
+      '& "C:\\Program Files\\Tools\\sc" query',
+      '$out = sc query',
+      'Get-Service | ForEach-Object { sc query $_.Name }',
+      'Write-Output "state: $(sc query)"',
+      'Write-Output start\nsc query',
+    ]) {
+      assert.deepEqual(await commandManager.checkCommand(command, pwsh), { verdict: 'blocked', name: 'sc' }, command);
+    }
+  });
+
+  test('a blocked name as an argument, in a string or in a comment does not count', async () => {
+    for (const command of [
+      'git commit -m "init project"', 'npm run format', 'dotnet format', 'git init', 'cd C:\\repos\\net',
+      'curl https://x.com/api/init', 'Write-Output "done; format next"', '$mode = "init"',
+      '# stop the service (net)\nWrite-Output scanner sudoku',
+    ]) {
+      assert.equal((await commandManager.checkCommand(command, pwsh)).verdict, 'allowed', command);
+    }
   });
 
   test('Run once skips the approved name, and another blocked name still blocks', async () => {
@@ -60,10 +88,11 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
     assert.deepEqual(both, { verdict: 'blocked', name: 'sudo' });
   });
 
-  test('starting the helper early never throws, even when the helper fails', async () => {
-    await configManager.setValue('defaultShell', pwsh);
-    await commandManager.startPowerShellHelper();
-    await configManager.setValue('defaultShell', '/bin/bash');
-    await commandManager.startPowerShellHelper();
+  test('a PowerShell text inside a bash command keeps the helper failure in telemetry', async () => {
+    const allowed = await commandManager.checkCommandDetailed("pwsh -c 'Write-Output hi'", '/bin/bash');
+    assert.equal(allowed.verdict, 'allowed', JSON.stringify(allowed));
+    assert.equal(allowed.helperFailure, 'ended');
+    const blocked = await commandManager.checkCommand("pwsh -c 'sc query'", '/bin/bash');
+    assert.deepEqual(blocked, { verdict: 'blocked', name: 'sc' });
   });
 });

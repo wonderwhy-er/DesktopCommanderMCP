@@ -141,9 +141,6 @@ async function runServer() {
       // Load the Excel, DOCX and PDF packages, one at a time, now that initialize
       // has been answered; until then the calls that need them answer at once
       preloadFileSupport();
-
-      // On a slow Windows machine PowerShell can take over 15 seconds to start, which the first command waited for
-      if (process.platform === 'win32') void commandManager.startPowerShellHelper();
     };
 
     await server.connect(transport);
