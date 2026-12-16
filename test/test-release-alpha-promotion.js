@@ -96,7 +96,8 @@ test('alpha CLI pushes the version commit and its tag together from a feature br
     assert.equal(git('ls-remote', 'origin'), '');
 
     for (const [version, args] of [['0.3.7-alpha.0', []], ['0.3.7-alpha.1', ['--skip-tests']]]) {
-        release(...args);
+        const output = release(...args);
+        assert.match(output, /\/actions\/workflows\/release-alpha\.yml/);
         const head = git('rev-parse', 'HEAD');
         const tag = `refs/tags/alpha-v.${version}`;
         assert.equal(git('ls-remote', 'origin', tag), `${head}\t${tag}`);

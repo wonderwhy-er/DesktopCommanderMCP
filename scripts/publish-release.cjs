@@ -3,8 +3,8 @@
 /**
  * Desktop Commander - Release Trigger Script
  *
- * Publishing is done by CI (.github/workflows/release.yml), triggered by
- * pushing a version tag. This script prepares and fires that trigger:
+ * Pushing a version tag starts release.yml for stable releases or
+ * release-alpha.yml for the npm alpha channel.
  *
  * Both paths test, bump and commit the version, then push the branch and
  * tag together. Stable vX.Y.Z releases from main publish npm, GitHub + MCPB
@@ -139,9 +139,9 @@ function parseArgs() {
 function showHelp() {
     console.log('Usage: node scripts/publish-release.cjs [OPTIONS]');
     console.log('');
-    console.log('Prepares a release and pushes the version tag that triggers the CI');
-    console.log('release pipeline (.github/workflows/release.yml). CI does all');
-    console.log('publishing. Stable releases include GitHub + MCPB, npm and the MCP Registry.');
+    console.log('Pushes a version tag to trigger GitHub Actions.');
+    console.log('Stable releases use release.yml for GitHub + MCPB, npm and the MCP Registry.');
+    console.log('Alpha releases use release-alpha.yml for npm only.');
     console.log('');
     console.log('Options:');
     console.log('  --minor         Bump minor version (default: patch)');
@@ -428,7 +428,8 @@ Automated release commit with version bump from ${currentVersion} to ${plannedVe
     console.log('╚══════════════════════════════════════════════════════════╝');
     console.log('');
     printSuccess(`Version: ${plannedVersion}`);
-    printInfo(`Watch the release run: ${REPO_URL}/actions/workflows/release.yml`);
+    const workflow = options.alpha ? 'release-alpha.yml' : 'release.yml';
+    printInfo(`Watch the release run: ${REPO_URL}/actions/workflows/${workflow}`);
     console.log('');
     if (options.alpha) {
         printInfo('CI will publish to npm under the alpha dist-tag.');

@@ -1,0 +1,64 @@
+# npm run release:alpha pushes alpha-v.X.Y.Z-alpha.N after local checks.
+# Configure release-alpha.yml as a separate npm trusted publisher (see PUBLISH.md).
+name: Release Alpha
+
+on:
+  push:
+    tags: ['alpha-v.*']
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-alpha-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish_alpha:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22  # Match the npm publish job in release.yml.
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Verify alpha tag and version files
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          ALPHA_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$'
+          if [[ ! "$VERSION" =~ $ALPHA_PATTERN || "$GITHUB_REF_NAME" != "alpha-v.$VERSION" ]]; then
+            echo "Expected alpha-v.X.Y.Z-alpha.N matching package.json=$VERSION, got $GITHUB_REF_NAME"
+            exit 1
+          fi
+          node scripts/sync-version.js
+          git diff --exit-code -- package-lock.json server.json src/version.ts
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Install dependencies and build
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: '1'
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm ci
+
+      - name: Upgrade npm for OIDC trusted publishing
+        run: npm install -g npm@latest && npm --version
+
+      - name: Publish alpha to npm
+        run: |
+          if PUBLISHED_SHA=$(npm view "@wonderwhy-er/desktop-commander@$VERSION" gitHead 2>/dev/null); then
+            if [ "$PUBLISHED_SHA" != "$(git rev-parse HEAD)" ]; then
+              echo "npm already has $VERSION from another or unknown commit"
+              exit 1
+            fi
+            echo "This commit is already published as $VERSION"
+          else
+            npm publish --tag alpha
+          fi
+          URL="https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/$VERSION"
+          echo "- npm alpha: $URL" >> "$GITHUB_STEP_SUMMARY"
