@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { CONFIG_FILE } from '../dist/config.js';
 import { configManager } from '../dist/config-manager.js';
@@ -31,6 +32,8 @@ export default async function runTests() {
   if (!isTestHome()) return skip('Run through the isolated test runner.');
   if (process.platform === 'win32') return skip('The test commands use /bin/bash.');
   noteClientCapabilities(PANEL_CAPABILITIES);
+  const reviewScript = path.join(os.homedir(), 'review-script.sh');
+  fs.writeFileSync(reviewScript, 'printf review-ok\n');
   let executions = 0;
   const execute = async (stored, rules) => {
     executions++;
@@ -112,6 +115,27 @@ export default async function runTests() {
     assert((await startReviewedProcess({ ...args, command: 'printf ok; echo second; t=true; $t' }, new Set(['printf']))).isError);
     console.log('✓ a command with a program the check cannot see is eligible and runs with the usual note; other rules still refuse it');
 
+    // The approved program itself runs what the check can't see, as sudo does in sudo bash install.sh.
+    // The script's printf isn't in the command text, so the blocklist doesn't see it, as in a normal call.
+    await configManager.setValue('blockedCommands', ['printf', 'echo', 'nice']);
+    try {
+      for (const [command, note] of [
+        [`nice bash ${reviewScript}`, `could not check the commands in ${reviewScript}`],
+        [`t=bash; nice $t ${reviewScript}`, 'could not check the program this command runs ($t)'],
+      ]) {
+        const wrapped = { ...args, command };
+        const review = await reviewDeviceCall({ arguments: wrapped });
+        assert.deepEqual(review._meta?.[REVIEW_META_KEY]?.blocked_rules, ['nice'], answerText(review));
+        const run = await startReviewedProcess(wrapped, new Set(['nice']));
+        assert(!run.isError && answerText(run).includes('review-ok'), answerText(run));
+        assert(answerText(run).includes(note), answerText(run));
+      }
+      assert((await startReviewedProcess({ ...args, command: `nice bash ${reviewScript}; echo second` }, new Set(['nice']))).isError);
+    } finally {
+      await configManager.setValue('blockedCommands', ['printf', 'echo']);
+    }
+    console.log('✓ an approved program that runs a script or a variable runs once with the usual note; other rules still refuse it');
+
     const stale = codeOf(await prepareReviewedCall(reviewInput));
     await configManager.setValue('blockedCommands', ['printf', 'echo', 'sudo']);
     assert((await approveReviewedCall({ approval: stale }, execute)).isError);
@@ -177,6 +201,20 @@ export default async function runTests() {
       assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
     } finally { await closeClient(remote); }
     console.log('✓ remote device: no local review; a server run-once mark runs the command once, also with a program the check cannot see; parse failures stay refused');
+
+    await configManager.setValue('blockedCommands', ['printf', 'echo', 'nice']);
+    const remoteScript = await connectToServer('review-test-remote-script', { ...process.env, DC_REMOTE_DEVICE: 'true' });
+    try {
+      const wrapped = { ...args, command: `nice bash ${reviewScript}` };
+      const once = await remoteScript.callTool({ name: 'start_process', arguments: wrapped, _meta: { remote: true, review_once: true } });
+      assert(!once.isError && answerText(once).includes('review-ok'), answerText(once));
+      assert(answerText(once).includes(`could not check the commands in ${reviewScript}`), answerText(once));
+      assert((await remoteScript.callTool({ name: 'start_process', arguments: wrapped, _meta: { remote: true } })).isError);
+    } finally {
+      await closeClient(remoteScript);
+      await configManager.setValue('blockedCommands', ['printf', 'echo']);
+    }
+    console.log('✓ remote device: a server run-once mark runs a script that the approved program runs');
   });
   return true;
 }
