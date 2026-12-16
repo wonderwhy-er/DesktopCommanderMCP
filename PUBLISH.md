@@ -199,10 +199,14 @@ the Claude directory (the scanner reads the `.mcpb` asset, not the notes).
 
 The [Slack workflow](.github/workflows/notify-release.yml) runs from `main`
 after a new alpha reaches npm or a full stable release finishes on npm, GitHub
-and the MCP Registry. It skips rehearsals, partial releases and attempts that
-published nothing new. This includes a retry that only verifies an earlier
-publication after a timeout. A delivery failure logs a warning and leaves the
-release intact.
+and the MCP Registry. Partial releases and attempts that published nothing new
+skip the success message. This includes a retry that only verifies an earlier
+publication after a timeout.
+
+If a release job fails, Slack gets the job name and a link to the run, even
+when tests fail before a version is known. A failed attempt can still have
+published to some targets. Rehearsals and cancelled runs stay silent. A Slack
+delivery failure logs a warning without changing the release result.
 
 Only the notification step receives the webhook. Its job runs without a checkout
 or installed project dependencies. The webhook determines the destination

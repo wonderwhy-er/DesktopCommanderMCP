@@ -23,7 +23,7 @@
 #   publish_npm — publish to npm using the version files from prepare.
 #   publish     — allow time for the npm version to become visible, then use
 #                 prepare's artifact for the GitHub release and MCP Registry.
-# A separate notification job runs only after a new, complete release.
+# Separate jobs notify Slack of a new, complete release or a failed attempt.
 #
 # ORDERING RULE: in cut mode the bump commit and tag are created in the
 # runner's clone and pushed only after the MCPB bundle is built and verified.
@@ -603,5 +603,22 @@ jobs:
     uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
     with:
       version: ${{ needs.prepare.outputs.version }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # Early failures can leave prepare's version and rehearsal outputs empty.
+  notify_failure:
+    needs: [prepare, publish_npm, publish]
+    if: >-
+      failure() && !cancelled() && !github.event.deleted &&
+      github.repository == 'wonderwhy-er/DesktopCommanderMCP' &&
+      !inputs.rehearsal && !startsWith(inputs.tag, 'test-v') &&
+      !(github.event_name == 'push' && startsWith(github.ref_name, 'test-v'))
+    permissions: {}
+    uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
+    with:
+      failed_job: >-
+        ${{ needs.prepare.result == 'failure' && 'prepare' ||
+            needs.publish_npm.result == 'failure' && 'publish_npm' || 'publish' }}
     secrets:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

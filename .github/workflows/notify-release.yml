@@ -5,7 +5,10 @@ on:
     inputs:
       version:
         type: string
-        required: true
+        required: false
+      failed_job:
+        type: string
+        required: false
     secrets:
       SLACK_WEBHOOK_URL:
         required: false
@@ -23,28 +26,43 @@ jobs:
         timeout-minutes: 1
         env:
           VERSION: ${{ inputs.version }}
+          FAILED_JOB: ${{ inputs.failed_job }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
           node --input-type=module <<'JS'
           const { VERSION: version, SLACK_WEBHOOK_URL: webhook, GITHUB_REPOSITORY, GITHUB_RUN_ID } = process.env;
-          if (!/^\d+\.\d+\.\d+(-alpha\.\d+)?$/.test(version)) {
-            console.log('::warning::Unexpected release version. Skipping Slack notification.');
-            process.exit(0);
-          }
+          const failedJob = process.env.FAILED_JOB;
           if (!webhook?.startsWith('https://hooks.slack.com/services/')) {
             console.log('::warning::Missing or invalid Slack webhook. Skipping notification.');
             process.exit(0);
           }
 
-          const alpha = version.includes('-alpha.');
-          const title = alpha
-            ? '🟡 *Desktop Commander MCP — Alpha Released*'
-            : '🚀 *Desktop Commander MCP — Production Released*';
           const repo = 'https://github.com/' + GITHUB_REPOSITORY;
-          const links = [`<https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/${version}|View npm package>`];
-          if (!alpha) links.push(`<${repo}/releases/tag/v${version}|Release notes>`);
+          const lines = [];
+          const links = [];
+          if (failedJob) {
+            const alpha = ['test_alpha', 'publish_alpha'].includes(failedJob);
+            if (!alpha && !['prepare', 'publish_npm', 'publish'].includes(failedJob)) {
+              console.log('::warning::Unexpected release job. Skipping Slack notification.');
+              process.exit(0);
+            }
+            lines.push(`❌ *Desktop Commander MCP — ${alpha ? 'Alpha' : 'Production'} Release Failed*`);
+            lines.push('Failed job: `' + failedJob + '`');
+          } else {
+            if (!/^\d+\.\d+\.\d+(-alpha\.\d+)?$/.test(version)) {
+              console.log('::warning::Unexpected release version. Skipping Slack notification.');
+              process.exit(0);
+            }
+            const alpha = version.includes('-alpha.');
+            lines.push(alpha
+              ? '🟡 *Desktop Commander MCP — Alpha Released*'
+              : '🚀 *Desktop Commander MCP — Production Released*');
+            lines.push('Version: `' + version + '`');
+            links.push(`<https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/${version}|View npm package>`);
+            if (!alpha) links.push(`<${repo}/releases/tag/v${version}|Release notes>`);
+          }
           links.push(`<${repo}/actions/runs/${GITHUB_RUN_ID}|View workflow>`);
-          const text = [title, 'Version: `' + version + '`', links.join(' · ')].join('\n');
+          const text = [...lines, links.join(' · ')].join('\n');
 
           try {
             const response = await fetch(webhook, {

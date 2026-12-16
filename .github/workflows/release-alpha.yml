@@ -105,3 +105,15 @@ jobs:
       version: ${{ needs.test_alpha.outputs.version }}
     secrets:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  notify_failure:
+    needs: [test_alpha, publish_alpha]
+    if: >-
+      failure() && !cancelled() && !github.event.deleted &&
+      github.repository == 'wonderwhy-er/DesktopCommanderMCP'
+    permissions: {}
+    uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
+    with:
+      failed_job: ${{ needs.test_alpha.result == 'failure' && 'test_alpha' || 'publish_alpha' }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
