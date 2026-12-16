@@ -15,7 +15,7 @@
 # (Anthropic's directory scanner ingests it from there) → MCP Registry publish
 # (OIDC, no secrets).
 #
-# Three jobs in order:
+# Three release jobs in order:
 #
 #   prepare  — tests, version bump, tag, MCPB build, and the single push that
 #              writes to origin. Everything before that push happens in the
@@ -23,6 +23,7 @@
 #   publish_npm — publish to npm using the version files from prepare.
 #   publish     — allow time for the npm version to become visible, then use
 #                 prepare's artifact for the GitHub release and MCP Registry.
+# A separate notification job runs only after a new, complete release.
 #
 # ORDERING RULE: in cut mode the bump commit and tag are created in the
 # runner's clone and pushed only after the MCPB bundle is built and verified.
@@ -51,7 +52,7 @@
 # are safe. With several runs queued for the same tag, GitHub keeps only the
 # newest pending one.
 #
-# No secrets required. npm auth = OIDC trusted publishing (configured on
+# Publishing needs no secrets. npm auth = OIDC trusted publishing (configured on
 # npmjs.com: package Settings → Trusted Publisher → this repo + release.yml).
 # MCP Registry auth = OIDC (grants io.github.wonderwhy-er/* to workflows
 # running in this repo automatically).
@@ -388,6 +389,8 @@ jobs:
     needs: prepare
     if: ${{ !inputs.skip_npm }}
     runs-on: ubuntu-latest
+    outputs:
+      published_attempt: ${{ steps.npm.outputs.published_attempt }}
     env:
       REHEARSAL: ${{ needs.prepare.outputs.rehearsal }}
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -434,6 +437,7 @@ jobs:
         run: npm install -g npm@latest && npm --version
 
       - name: Publish to npm
+        id: npm
         run: |
           if [ "$REHEARSAL" = "true" ]; then
             echo "REHEARSAL: npm publish --dry-run (packs the tarball, uploads nothing)"
@@ -445,6 +449,7 @@ jobs:
             echo "npm already has $VERSION — skipping publish"
           else
             npm publish
+            echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
           echo "- npm: https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/$VERSION" >> "$GITHUB_STEP_SUMMARY"
 
@@ -460,6 +465,9 @@ jobs:
     runs-on: ubuntu-latest
     # Set a 7-minute Wait timer for this environment under Settings → Environments.
     environment: release-after-npm
+    outputs:
+      github_attempt: ${{ steps.release.outputs.published_attempt }}
+      registry_attempt: ${{ steps.registry.outputs.published_attempt }}
     env:
       MODE: ${{ needs.prepare.outputs.mode }}
       REHEARSAL: ${{ needs.prepare.outputs.rehearsal }}
@@ -471,6 +479,7 @@ jobs:
       - *verify_release_assets
 
       - name: Create GitHub release and attach MCPB
+        id: release
         if: ${{ !inputs.skip_github_release }}
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -497,6 +506,7 @@ jobs:
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "Release Notes — $TAG" --generate-notes --verify-tag
+            echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
           gh release upload "$TAG" "$MCPB" --repo "$GITHUB_REPOSITORY" --clobber
 
@@ -510,6 +520,7 @@ jobs:
           ./mcp-publisher --version
 
       - name: Publish to MCP Registry
+        id: registry
         if: ${{ !inputs.skip_registry }}
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -532,6 +543,7 @@ jobs:
           ./mcp-publisher validate server.json
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish
+          echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Verify registry publish
         if: ${{ !inputs.skip_registry }}
@@ -575,3 +587,21 @@ jobs:
               echo "- MCP Registry: io.github.wonderwhy-er/desktop-commander @ $VERSION"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # A retry can reuse successful jobs from an earlier attempt. Announce only
+  # when this attempt published something new and all targets succeeded.
+  notify:
+    needs: [prepare, publish_npm, publish]
+    if: >-
+      github.repository == 'wonderwhy-er/DesktopCommanderMCP' &&
+      needs.prepare.outputs.rehearsal == 'false' &&
+      !inputs.skip_npm && !inputs.skip_github_release && !inputs.skip_registry &&
+      (needs.publish_npm.outputs.published_attempt == github.run_attempt ||
+       needs.publish.outputs.github_attempt == github.run_attempt ||
+       needs.publish.outputs.registry_attempt == github.run_attempt)
+    permissions: {}
+    uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

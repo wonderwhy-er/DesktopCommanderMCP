@@ -10,10 +10,9 @@ to reach four places.
    directory pipeline; actual ingestion depends on Anthropic and must be verified
 4. **MCP Registry** — `io.github.wonderwhy-er/desktop-commander`
 
-**Who can release:** anyone with write (push) access to this repository. Both the
-tag push and the Actions "Run workflow" button require write permission. No npm
-login, no mcp-publisher, no personal auth, no secrets anywhere — CI publishes
-to npm via OIDC trusted publishing and to the MCP Registry via GitHub OIDC.
+Anyone with write access can push a release tag or use the Actions "Run workflow"
+button. CI uses OIDC to publish to npm and the MCP Registry. Neither target needs
+a stored publishing token.
 
 ---
 
@@ -196,10 +195,24 @@ the Claude directory (the scanner reads the `.mcpb` asset, not the notes).
 
 ---
 
+## Release notifications
+
+The [Slack workflow](.github/workflows/notify-release.yml) runs from `main`
+after a new alpha reaches npm or a full stable release finishes on npm, GitHub
+and the MCP Registry. It skips rehearsals, partial releases and attempts that
+published nothing new. This includes a retry that only verifies an earlier
+publication after a timeout. A delivery failure logs a warning and leaves the
+release intact.
+
+Only the notification step receives the webhook. Its job runs without a checkout
+or installed project dependencies. The webhook determines the destination
+channel. Keep its URL out of source files, workflow inputs and logs.
+
 ## One-time setup (repository admin)
 
 | What | Where | Why |
 |---|---|---|
+| Slack notifications | Settings → Secrets and variables → Actions → `SLACK_WEBHOOK_URL` | Store the incoming webhook for the release channel as a repository secret. Publishing also works without it. |
 | npm trusted publishers | npmjs.com → `@wonderwhy-er/desktop-commander` → Settings → Trusted publishing | Keep `release.yml` for stable releases. Add `release-alpha.yml` as a [second trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions in `wonderwhy-er/DesktopCommanderMCP`. Leave the environment empty and allow `npm publish`. |
 | MCP Registry auth | nothing to set up | CI uses `mcp-publisher login github-oidc`; the registry grants `io.github.wonderwhy-er/*` to workflows running in this repo automatically. |
 | Claude directory channel | email to our Anthropic contact | one-time registration: repo `wonderwhy-er/DesktopCommanderMCP`, tag pattern `v*`, asset pattern `desktop-commander-*.mcpb`, maintainer contact. After this, every release is ingested automatically. |

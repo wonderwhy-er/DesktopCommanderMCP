@@ -60,6 +60,8 @@ jobs:
   publish_alpha:
     needs: test_alpha
     runs-on: ubuntu-latest
+    outputs:
+      published_attempt: ${{ steps.npm.outputs.published_attempt }}
     permissions:
       contents: read
       id-token: write
@@ -77,6 +79,7 @@ jobs:
         run: npm install -g npm@latest && npm --version
 
       - name: Publish alpha to npm
+        id: npm
         run: |
           if PUBLISHED_SHA=$(npm view "@wonderwhy-er/desktop-commander@$VERSION" gitHead 2>/dev/null); then
             if [ "$PUBLISHED_SHA" != "$(git rev-parse HEAD)" ]; then
@@ -86,6 +89,19 @@ jobs:
             echo "This commit is already published as $VERSION"
           else
             npm publish --tag alpha
+            echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
           URL="https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/$VERSION"
           echo "- npm alpha: $URL" >> "$GITHUB_STEP_SUMMARY"
+
+  notify:
+    needs: [test_alpha, publish_alpha]
+    if: >-
+      github.repository == 'wonderwhy-er/DesktopCommanderMCP' &&
+      needs.publish_alpha.outputs.published_attempt == github.run_attempt
+    permissions: {}
+    uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
+    with:
+      version: ${{ needs.test_alpha.outputs.version }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
