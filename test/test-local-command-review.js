@@ -102,6 +102,16 @@ export default async function runTests() {
     assert(!offersReview(await startProcess({ ...args, command: 'printf )' })));
     console.log('✓ all matched rules shown; parse failures do not get approvals');
 
+    // A program the check can't see ($t) runs in a normal call, so it doesn't stop a review either.
+    const hiddenArgs = { ...args, command: 'printf review-ok; t=true; $t' };
+    const hidden = await reviewDeviceCall({ arguments: hiddenArgs });
+    assert.deepEqual(hidden._meta[REVIEW_META_KEY].blocked_rules, ['printf']);
+    const hiddenRun = await startReviewedProcess(hiddenArgs, new Set(['printf']));
+    assert(!hiddenRun.isError && answerText(hiddenRun).includes('review-ok'), answerText(hiddenRun));
+    assert(answerText(hiddenRun).includes('could not check the program this command runs ($t)'), answerText(hiddenRun));
+    assert((await startReviewedProcess({ ...args, command: 'printf ok; echo second; t=true; $t' }, new Set(['printf']))).isError);
+    console.log('✓ a command with a program the check cannot see is eligible and runs with the usual note; other rules still refuse it');
+
     const stale = codeOf(await prepareReviewedCall(reviewInput));
     await configManager.setValue('blockedCommands', ['printf', 'echo', 'sudo']);
     assert((await approveReviewedCall({ approval: stale }, execute)).isError);
@@ -160,9 +170,13 @@ export default async function runTests() {
       assert(!once.isError && answerText(once).includes('review-ok'), answerText(once));
       assert((await remote.callTool({ name: 'start_process', arguments: args, _meta: { remote: true } })).isError);
       assert((await remote.callTool({ name: 'start_process', arguments: { ...args, command: 'printf )' }, _meta: marked })).isError);
+      const hiddenCommand = { ...args, command: 'printf review-ok; t=true; $t' };
+      const hiddenOnce = await remote.callTool({ name: 'start_process', arguments: hiddenCommand, _meta: marked });
+      assert(!hiddenOnce.isError && answerText(hiddenOnce).includes('review-ok'), answerText(hiddenOnce));
+      assert((await remote.callTool({ name: 'start_process', arguments: hiddenCommand, _meta: { remote: true } })).isError);
       assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
     } finally { await closeClient(remote); }
-    console.log('✓ remote device: no local review; a server run-once mark runs the command once, parse failures stay refused');
+    console.log('✓ remote device: no local review; a server run-once mark runs the command once, also with a program the check cannot see; parse failures stay refused');
   });
   return true;
 }

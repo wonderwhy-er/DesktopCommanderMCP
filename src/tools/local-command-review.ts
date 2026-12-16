@@ -70,7 +70,8 @@ async function policySnapshot(): Promise<string> {
 
 /**
  * Every blocklist rule the command matches. Undefined when it matches none, a check
- * fails or sees a program it cannot read, or it matches more than 8 rules.
+ * fails, or it matches more than 8 rules. A program the check can't see (a variable,
+ * eval, a script file) doesn't make it ineligible: a normal call runs those too.
  */
 export async function matchedBlockRules(command: string, shell: string): Promise<string[] | undefined> {
   const first = await commandManager.checkCommand(command, shell);
@@ -78,14 +79,14 @@ export async function matchedBlockRules(command: string, shell: string): Promise
   const rules = new Set([first.name]);
   for (;;) {
     const check = await commandManager.checkReviewedCommand(command, shell, rules);
-    if (check.verdict === 'allowed') return [...rules];
+    if (check.verdict === 'allowed' || check.verdict === 'unseen') return [...rules];
     if (check.verdict !== 'blocked' || rules.size >= 8 || !readable(check.name, 60)
         || rules.has(check.name)) return;
     rules.add(check.name);
   }
 }
 
-/** Every blocklist rule the command matches, under the current policy. Parser failures and unseen commands are ineligible. */
+/** Every blocklist rule the command matches, under the current policy. Parser failures are ineligible. */
 async function inspectReview(args: Args): Promise<Review | undefined> {
   if (!localReviewEnabled() || !readable(args.command, 240) || !readable(args.shell, 100)) return;
   try {
