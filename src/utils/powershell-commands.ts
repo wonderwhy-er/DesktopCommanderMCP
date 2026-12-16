@@ -277,6 +277,9 @@ function commandLineWords(text: string): Pick<FoundCommand, 'words' | 'written'>
   }
 }
 
+/** The helper didn't answer in time, couldn't start, or ended: the helper's failure, not the command's */
+export class PowerShellHelperError extends Error {}
+
 interface PendingRequest {
   resolve: (reading: CommandReading) => void;
   reject: (error: Error) => void;
@@ -407,7 +410,7 @@ export class PowerShellHelper {
     child?.kill();
     const waiting = [...this.pending.values()];
     this.pending.clear();
-    for (const request of waiting) request.reject(new Error(reason));
+    for (const request of waiting) request.reject(new PowerShellHelperError(reason));
   }
 }
 
