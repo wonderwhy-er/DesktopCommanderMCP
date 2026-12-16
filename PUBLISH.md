@@ -1,7 +1,8 @@
 # Release Guide for Desktop Commander MCP
 
-GitHub Actions publishes releases through [release.yml](.github/workflows/release.yml).
-[Alpha releases](#alpha-releases) go only to npm. A stable release reaches four places.
+[Alpha releases](#alpha-releases) use [release-alpha.yml](.github/workflows/release-alpha.yml)
+to publish only to npm. Stable releases use [release.yml](.github/workflows/release.yml)
+to reach four places.
 
 1. **npm** — `@wonderwhy-er/desktop-commander`
 2. **GitHub release** — with the `desktop-commander-<version>.mcpb` asset attached
@@ -128,8 +129,10 @@ what's missing. For a stable release that needs a workflow fix, land the fix on
 
 ## Alpha releases
 
-Run from a clean branch that contains this workflow. The command pushes the
-current branch, including any local commits, and its new tag to `origin`.
+Before the first alpha, check the [npm setup](#one-time-setup-repository-admin)
+for `release-alpha.yml`. Run from a clean branch that contains this workflow.
+The command pushes the current branch, including any local commits, and its
+new tag to `origin`.
 
 ```bash
 npm run release:alpha -- --dry-run  # preview the branch, version and tag
@@ -141,7 +144,7 @@ them and pushes the branch and tag together. To skip the tests and still
 build locally, use `npm run release:alpha -- --skip-tests`.
 
 A tag such as `alpha-v.0.3.7-alpha.0` triggers
-`publish_alpha` in [Release](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml).
+`publish_alpha` in [Release Alpha](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release-alpha.yml).
 The job checks the tag and version files, builds the package and runs
 `npm publish --tag alpha`. No local npm login is needed. The `latest` tag,
 stable MCPB manifest, GitHub releases and MCP Registry stay unchanged.
@@ -192,7 +195,7 @@ the Claude directory (the scanner reads the `.mcpb` asset, not the notes).
 
 | What | Where | Why |
 |---|---|---|
-| npm trusted publisher | npmjs.com → `@wonderwhy-er/desktop-commander` → Settings → Trusted Publisher | GitHub Actions: user `wonderwhy-er`, repo `DesktopCommanderMCP`, workflow `release.yml`, environment empty. No token, no secret — CI publishes via OIDC with automatic provenance. Configured by any package owner. |
+| npm trusted publishers | npmjs.com → `@wonderwhy-er/desktop-commander` → Settings → Trusted publishing | Keep `release.yml` for stable releases. Add `release-alpha.yml` as a [second trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions in `wonderwhy-er/DesktopCommanderMCP`. Leave the environment empty and allow `npm publish`. |
 | MCP Registry auth | nothing to set up | CI uses `mcp-publisher login github-oidc`; the registry grants `io.github.wonderwhy-er/*` to workflows running in this repo automatically. |
 | Claude directory channel | email to our Anthropic contact | one-time registration: repo `wonderwhy-er/DesktopCommanderMCP`, tag pattern `v*`, asset pattern `desktop-commander-*.mcpb`, maintainer contact. After this, every release is ingested automatically. |
 
@@ -219,15 +222,15 @@ refuses to publish if the tag and those files disagree.
 
 ## Troubleshooting
 
-- **npm publish failed in CI**: check the trusted-publisher config on
-  npmjs.com still matches (repo `DesktopCommanderMCP`, workflow
-  `release.yml`, environment empty); re-run failed jobs.
+- **npm publish failed in CI**: check that npm trusts the exact workflow filename
+  (`release-alpha.yml` for alpha or `release.yml` for stable) and allows direct
+  publishing. Re-run failed jobs after correcting the settings.
 - **Registry publish failed with 401/audience error**: the mcp-publisher binary
   or registry API changed; check the workflow's install step, re-run.
 - **"Version mismatch" in CI**: the tag doesn't match `package.json`/
   `server.json` — the tag was cut by hand. Delete the tag, use the script.
-- **Tag exists but no workflow ran**: check that the tagged commit's
-  `release.yml` includes the matching trigger (`v*`, `test-v*` or `alpha-v.*`).
+- **Tag exists but no workflow ran**: check the workflow on the tagged commit.
+  `release-alpha.yml` handles `alpha-v.*`. `release.yml` handles `v*` and `test-v*`.
   For stable releases, use `npm run release -- --tag=vX.Y.Z` to retry via dispatch.
 - **Same-version re-release**: npm and the registry both refuse duplicate
   versions — that's what makes re-runs safe. To ship a fix, bump again.
