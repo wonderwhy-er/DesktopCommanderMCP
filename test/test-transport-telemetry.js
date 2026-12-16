@@ -138,22 +138,19 @@ try {
         }
         return { error: id === 'write-error' ? { message: 'write failed' } : null };
     } }) }) };
-    const mqttResults = [];
-    channel.mqttReceiver = { publishResult: async id => { mqttResults.push(id); } };
+    rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true });
+    await channel.updateCallResult('mqtt', 'completed', {}, null, 'backend');
     rolloutManager.update({ MQTT_TRANSPORT_ENABLED: false });
     await channel.updateCallResult('no-origin', 'completed', {});
     await channel.updateCallResult('nonterminal', 'executing', null, null, 'backend');
     await channel.updateCallResult('write-error', 'failed', null, 'fixture error', 'backend');
     await channel.updateCallResult('broadcast', 'completed', {}, null, 'backend');
-    rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true });
-    await channel.updateCallResult('mqtt', 'completed', {}, null, 'backend');
     await waitUntil(() => sent.some(body => body.events[0].params.call_id === 'broadcast'), 3000, 'Broadcast result telemetry');
     const publications = sent.flatMap(body => body.events).filter(event => event.name === 'publish_from_device');
     assert.deepEqual(publications.map(({ params }) => [params.call_id, params.transport]), [['broadcast', 'broadcast']]);
     assert.ok(Date.parse(publications[0].params.timestamp_utc) <= writes.find(write => write.id === 'broadcast').time);
     assert.equal(publications[0].params.device_id, 'device-1');
     assert.equal(sent.find(body => body.events[0] === publications[0]).user_id, 'user-1');
-    assert.deepEqual(mqttResults, ['mqtt']);
 } finally {
     rolloutManager.update({});
     https.request = originalRequest;

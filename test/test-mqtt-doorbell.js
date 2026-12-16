@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Real mutual-TLS MQTT plus the production handlers; database and telemetry HTTP are local doubles.
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { createServer } from 'node:tls';
 import { EventEmitter } from 'node:events';
 import https from 'node:https';
@@ -164,16 +165,15 @@ try {
     publisher = await connectAsync(url, tlsOptions);
     const topic = mqttDoorbellTopic('owner', 'device');
     const send = (payload, options = {}) => publisher.publishAsync(topic, typeof payload === 'string' ? payload : JSON.stringify(payload), { qos: 1, ...options });
-    const resultTopic = 'dc/mqtt/v1/users/owner/devices/device/result-backend';
-    const resultPackets = [];
-    publisher.on('message', (topic, bytes, packet) => {
-        if (topic === resultTopic) resultPackets.push({ body: JSON.parse(bytes.toString()), qos: packet.qos, retain: packet.retain });
+    const receiver = f.channel.mqttReceiver;
+    const devicePublications = [];
+    receiver.client.on('packetsend', packet => {
+        if (packet.cmd === 'publish') devicePublications.push(packet.topic);
     });
-    await publisher.subscribeAsync(resultTopic, { qos: 1 });
 
     // Execution off: MQTT only observes and Broadcast runs the call. Execution on: MQTT runs it and
     // Broadcast only observes. The rollout decides; a doorbell field saying the opposite is ignored.
-    // Two copies of one packet run the call once, and the "result ready" message goes out over MQTT.
+    // Two copies of one packet run the call once and the result is written to its database row.
     for (const [execution, field] of [[false, undefined], [false, true], [true, undefined], [true, false]]) {
         setExecution(execution);
         const id = `mqtt-${execution}-${field}`;
@@ -199,10 +199,7 @@ try {
         await until(() => events.some(event => event.params.call_id === id &&
             event.name === 'received_from_backend' && event.params.transport === 'broadcast'));
         await until(() => f.rows.get(id).status === 'completed');
-        await until(() => resultPackets.some(packet => packet.body.call_id === id));
-        assert.deepEqual(resultPackets.find(packet => packet.body.call_id === id), {
-            body: { call_id: id }, qos: 1, retain: false,
-        });
+        assert.deepEqual(f.rows.get(id).result, { content: [] });
         assert.equal(f.executed.length, executionsBefore + 1, 'the call runs once');
         assert.deepEqual(claims(id), [execution ? 'mqtt' : 'broadcast']);
     }
@@ -222,9 +219,8 @@ try {
         f.rows.get(id).metadata.origin_instance = 'backend';
         if (source === 'recovery') await f.channel.recoverPendingCalls();
         else await send(bell(id));
-        await until(() => resultPackets.some(packet => packet.body.call_id === id));
-        assert.deepEqual(resultPackets.find(packet => packet.body.call_id === id).body, { call_id: id });
-        await until(() => events.some(event => event.params.call_id === id && event.name === 'publish_from_device'));
+        await until(() => f.rows.get(id).status === 'completed');
+        assert.deepEqual(f.rows.get(id).result, { content: [] });
         await until(() => events.some(event => event.params.call_id === id && event.name === 'tool_call_completed'));
         const completion = events.find(event => event.params.call_id === id && event.name === 'tool_call_completed');
         assert.equal(completion.params.outcome, 'success');
@@ -232,43 +228,21 @@ try {
     }
     assert.ok(!events.some(event => event.name === 'device_call_received'));
 
-    // Failed shadow result publications are retried and each attempt is observed.
-    const originalPublish = f.channel.mqttReceiver.publishResult.bind(f.channel.mqttReceiver);
-    const originalSleep = f.channel.sleep;
-    try {
-        const id = 'telemetry-retry';
-        f.add(id);
-        f.rows.get(id).metadata.origin_instance = 'backend';
-        let attempts = 0;
-        f.channel.mqttReceiver.publishResult = async (...args) => {
-            if (args[0] === id && ++attempts <= 2) throw Error('synthetic publish failure');
-            return originalPublish(...args);
-        };
-        f.channel.sleep = async () => {};
-        await send(bell(id));
-        await until(() => resultPackets.some(packet => packet.body.call_id === id));
-        assert.equal(attempts, 3);
-        const retryEvents = events.filter(event => event.params.call_id === id && event.name.startsWith('publish_from_device'));
-        assert.deepEqual(retryEvents.map(event => event.name), ['publish_from_device_failed', 'publish_from_device_failed', 'publish_from_device']);
-        for (const event of retryEvents) assert.equal('IS_MQTT_EXECUTION_ENABLED' in event.params, false);
-    } finally {
-        f.channel.mqttReceiver.publishResult = originalPublish;
-        f.channel.sleep = originalSleep;
-    }
-
     for (const [id, status, result, error] of [
         ['mqtt-sanitized', 'completed', { content: [{ type: 'text', text: 'a\u0000b' }] }, null],
         ['mqtt-failure', 'failed', null, 'bad\u0000message'],
     ]) {
         f.add(id);
         await f.channel.updateCallResult(id, status, result, error, 'backend');
-        await until(() => resultPackets.some(packet => packet.body.call_id === id));
         const expected = status === 'completed'
             ? { status, result: { content: [{ type: 'text', text: 'ab' }] } }
             : { status, error_message: 'badmessage' };
-        assert.deepEqual(resultPackets.find(packet => packet.body.call_id === id).body, { call_id: id });
         for (const [key, value] of Object.entries(expected)) assert.deepEqual(f.rows.get(id)[key], value);
     }
+    await test('storing completed and failed calls sends no MQTT result or publication telemetry', () => {
+        assert.deepEqual(devicePublications, []);
+        assert.deepEqual(events.filter(event => event.name.startsWith('publish_from_device')), []);
+    });
 
     f.add('expired');
     f.rows.get('expired').timeout_at = new Date(Date.now() - 1000).toISOString();
@@ -279,7 +253,6 @@ try {
     assert.equal(f.rows.get('expired').status, 'pending', 'the durable row controls expiry');
     assert.equal(f.executed.length, executionsBeforeExpiry, 'an expired row cannot execute through a valid envelope');
 
-    const receiver = f.channel.mqttReceiver;
     receiver.onMalformed = () => malformed++;
     const operationsBeforeMalformed = f.operations.length;
     const valid = bell('malformed');
@@ -299,25 +272,9 @@ try {
     receiver.client.emit('message', topic, Buffer.from(JSON.stringify(valid)), { retain: true });
     assert.equal(malformed, invalid.length + 1);
 
-    // Two identical result doorbells must each discard their own packet on disconnect.
     const disconnectedClient = receiver.client;
     assert.equal(disconnectedClient.options.reconnectPeriod, 0, 'RemoteChannel owns socket retries');
-    const brokerClient = broker.clients[disconnectedClient.options.clientId];
-    const originalWrite = brokerClient.conn.write;
-    brokerClient.conn.write = () => true;
-    try {
-        await Promise.all([
-            assert.rejects(receiver.publishResult('same-call', 'backend'), /disconnected/),
-            assert.rejects(receiver.publishResult('same-call', 'backend'), /disconnected/),
-            (async () => {
-                await until(() => resultPackets.filter(packet => packet.body.call_id === 'same-call').length === 2);
-                disconnectedClient.stream.destroy();
-            })(),
-        ]);
-        assert.deepEqual(Object.keys(disconnectedClient.outgoing), [], 'no unacknowledged result is replayed after reconnect');
-    } finally {
-        brokerClient.conn.write = originalWrite;
-    }
+    disconnectedClient.stream.destroy();
     await until(() => !f.channel.mqttReady);
     assert.equal(f.channel.isReachable(), true, 'an MQTT outage does not withdraw healthy Broadcast');
     setExecution(false);
@@ -369,7 +326,7 @@ try {
     await stopped;
 
     assert.throws(() => mqttDoorbellTopic('owner/foreign', 'device'), /identity/);
-    console.log('PASS MQTT shadow doorbells: observation-only receipt, Broadcast execution, identifier-only results, sanitized persistence, concurrent result cleanup, mutual TLS, telemetry, duplicates, validation, reconnect and shutdown');
+    console.log('PASS MQTT commands, mutual TLS, deduplication, persistence, telemetry, reconnect and shutdown');
 } finally {
     process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
     for (const channel of channels) await channel.stopMqttTransport();

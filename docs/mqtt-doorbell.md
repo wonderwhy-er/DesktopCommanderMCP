@@ -23,14 +23,9 @@ Device telemetry omits MQTT notification/attempt IDs and monotonic timestamps.
 Telemetry uses the existing sender, privacy controls and opt-outs. Cross-process clocks
 cannot establish exact one-way latency.
 
-After a successful terminal database write, the device publishes `{ call_id }`
-on `dc/mqtt/v1/users/{userId}/devices/{deviceId}/result-{origin_instance}`.
-This mirrors Broadcast results for shadow analytics; the backend must keep Broadcast
-authoritative for these calls. The origin comes from the call's database metadata.
-This runs independently of the result write and its Broadcast trigger.
-Each attempt is observed, with at most three attempts, a five-second
-PUBACK deadline, and one-/two-second waits. A failed MQTT publish cannot turn a stored result
-into a failed tool call. Existing database recovery still covers lost notifications.
+The device saves completed and failed calls in `mcp_remote_calls` without sending
+an MQTT result notification. The backend reads the stored result by polling
+or after a Broadcast notification from the database.
 
 Enrollment uses `/device/mqtt/enroll` over HTTPS, with a local HTTP exception for
 `localhost`, `127.0.0.1`, `[::1]`, and `mcp.localhost`. Local hostnames must resolve to this
@@ -72,5 +67,5 @@ capability, without blocking Broadcast startup or reachability.
 
 Run `node test/run-all-tests.js test-mqtt-config.js test-mqtt-shadow.js test-mqtt-doorbell.js mqtt-enrollment.test.js`
 to build and check mutual TLS, shadow isolation, automatic nonblocking startup,
-result retries, receipt telemetry and enrollment. These local fixtures do not prove
+result persistence without MQTT publication, receipt telemetry and enrollment. These local fixtures do not prove
 live AWS policy or fleet behavior.
