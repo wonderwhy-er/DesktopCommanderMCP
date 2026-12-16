@@ -139,15 +139,19 @@ npm run release:alpha -- --dry-run  # preview the branch, version and tag
 npm run release:alpha               # 0.3.6 → 0.3.7-alpha.0 → 0.3.7-alpha.1
 ```
 
-After confirmation, the script runs tests, updates the version files, commits
-them and pushes the branch and tag together. To skip the tests and still
-build locally, use `npm run release:alpha -- --skip-tests`.
+After confirmation, the script builds locally, updates the version files,
+commits them and pushes the branch and tag together.
+[Release Alpha](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release-alpha.yml)
+checks the tag and version files, then runs `npm test` on GitHub, just like
+a new release started with **Run workflow**. If tests fail, the tag stays
+on GitHub and npm publishing stops.
 
-A tag such as `alpha-v.0.3.7-alpha.0` triggers
-`publish_alpha` in [Release Alpha](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release-alpha.yml).
-The job checks the tag and version files, builds the package and runs
-`npm publish --tag alpha`. No local npm login is needed. The `latest` tag,
-stable MCPB manifest, GitHub releases and MCP Registry stay unchanged.
+For an already tested build, `npm run release:alpha -- --skip-tests` adds
+`Skip-Alpha-Tests: true` to that release commit. GitHub skips the tests
+for that commit and still checks the version files.
+
+The publish job builds from a fresh checkout and runs `npm publish --tag alpha`.
+The `latest` tag, stable MCPB manifest, GitHub releases and MCP Registry stay unchanged.
 On retry, the job skips an existing npm version only if its commit matches the tag.
 
 Install with `npm install -g @wonderwhy-er/desktop-commander@alpha`.

@@ -63,7 +63,7 @@ function sync(tmp, ...args) {
     });
 }
 
-test('alpha CLI pushes the version commit and its tag together from a feature branch', (t) => {
+test('alpha CLI builds locally and sends the test choice with the tagged commit', (t) => {
     const tmp = fixture('0.3.6');
     t.after(() => rmSync(tmp, { recursive: true, force: true }));
     const options = {
@@ -78,8 +78,8 @@ test('alpha CLI pushes the version commit and its tag together from a feature br
     pkg.private = true;
     pkg.scripts = {
         bump: `node "${path.join(root, 'scripts/sync-version.js')}" --bump`,
-        test: 'node --version',
-        build: 'node --version',
+        test: 'node -e "process.exit(1)"',
+        build: 'echo Local build completed',
     };
     writeFileSync(path.join(tmp, 'package.json'), JSON.stringify(pkg));
     git('init', '-b', 'feature/alpha');
@@ -91,15 +91,21 @@ test('alpha CLI pushes the version commit and its tag together from a feature br
     git('add', '.');
     git('commit', '-m', 'Stable version');
     const initial = git('rev-parse', 'HEAD');
-    assert.match(release('--dry-run'), /alpha-v\.0\.3\.7-alpha\.0/);
+    const preview = release('--dry-run');
+    assert.match(preview, /alpha-v\.0\.3\.7-alpha\.0/);
+    assert.match(preview, /Would run: npm run build/);
+    assert.doesNotMatch(preview, /Would run: npm test/);
     assert.equal(git('rev-parse', 'HEAD'), initial);
     assert.equal(git('ls-remote', 'origin'), '');
 
     for (const [version, args] of [['0.3.7-alpha.0', []], ['0.3.7-alpha.1', ['--skip-tests']]]) {
         const output = release(...args);
+        assert.match(output, /Local build completed/);
         assert.match(output, /\/actions\/workflows\/release-alpha\.yml/);
         const head = git('rev-parse', 'HEAD');
         const tag = `refs/tags/alpha-v.${version}`;
+        const skip = git('log', '-1', '--format=%(trailers:key=Skip-Alpha-Tests,valueonly)', tag);
+        assert.equal(skip, args.includes('--skip-tests') ? 'true' : '');
         assert.equal(git('ls-remote', 'origin', tag), `${head}\t${tag}`);
         assert.equal(git('ls-remote', 'origin', 'refs/heads/feature/alpha'), `${head}\trefs/heads/feature/alpha`);
         assert.equal(json(path.join(tmp, 'package.json')).version, version);
