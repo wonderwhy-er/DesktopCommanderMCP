@@ -6,25 +6,17 @@
  * Publishing is done by CI (.github/workflows/release.yml), triggered by
  * pushing a version tag. This script prepares and fires that trigger:
  *
- * 1. Run tests (or use CI with --skip-tests; MCPB build still runs)
- * 2. Bump version (package.json, server.json, src/version.ts, manifest.json)
- * 3. Commit, tag vX.Y.Z, push main + tag  ← this starts the CI release
- *
- * CI then builds the MCPB, creates the GitHub release with the .mcpb asset
- * (picked up by Anthropic's directory scanner), publishes to npm, and
- * publishes to the MCP Registry via OIDC. No local npm login or
- * mcp-publisher setup is needed for a normal release.
- *
- * Alpha releases (--alpha) are the exception: they publish to npm directly
- * from this machine under the `alpha` dist-tag, with no git tag and no CI
- * involvement (CI intentionally rejects pre-release tags).
+ * Both paths test, bump and commit the version, then push the branch and
+ * tag together. Stable vX.Y.Z releases from main publish npm, GitHub + MCPB
+ * and the MCP Registry. An alpha-v.X.Y.Z-alpha.N tag from any branch
+ * publishes only to the npm alpha channel.
  */
 
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { nextStableVersion } = require('./release-version.cjs');
+const { nextStableVersion, nextAlphaVersion } = require('./release-version.cjs');
 
 const REPO_URL = 'https://github.com/wonderwhy-er/DesktopCommanderMCP';
 
@@ -93,59 +85,6 @@ function confirm(question) {
     });
 }
 
-/**
- * Preview the next version for a bump type without changing anything.
- */
-function bumpPreview(version, type) {
-    return nextStableVersion(version, type);
-}
-
-/**
- * Calculate alpha version from current version
- * - "0.2.28" → "0.2.29-alpha.0"
- * - "0.2.29-alpha.0" → "0.2.29-alpha.1"
- */
-function getAlphaVersion(currentVersion) {
-    const alphaMatch = currentVersion.match(/^(\d+\.\d+\.\d+)-alpha\.(\d+)$/);
-    if (alphaMatch) {
-        return `${alphaMatch[1]}-alpha.${parseInt(alphaMatch[2], 10) + 1}`;
-    }
-    const [major, minor, patch] = currentVersion.split('.').map(Number);
-    return `${major}.${minor}.${patch + 1}-alpha.0`;
-}
-
-/**
- * Update version in package.json, server.json, and version.ts
- */
-function updateVersionFiles(newVersion) {
-    const pkgPath = path.join(process.cwd(), 'package.json');
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    pkg.version = newVersion;
-    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
-
-    const serverJsonPath = path.join(process.cwd(), 'server.json');
-    const serverJson = JSON.parse(fs.readFileSync(serverJsonPath, 'utf8'));
-    serverJson.version = newVersion;
-    if (serverJson.packages && serverJson.packages.length > 0) {
-        serverJson.packages.forEach(p => {
-            if (p.registryType === 'npm' && p.identifier === '@wonderwhy-er/desktop-commander') {
-                p.version = newVersion;
-            }
-        });
-    }
-    fs.writeFileSync(serverJsonPath, JSON.stringify(serverJson, null, 2) + '\n');
-
-    fs.writeFileSync(path.join(process.cwd(), 'src', 'version.ts'), `export const VERSION = '${newVersion}';\n`);
-
-    const lockPath = path.join(process.cwd(), 'package-lock.json');
-    if (fs.existsSync(lockPath)) {
-        const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-        lock.version = newVersion;
-        if (lock.packages?.['']) lock.packages[''].version = newVersion;
-        fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
-    }
-}
-
 function parseArgs() {
     const args = process.argv.slice(2);
     const options = {
@@ -202,14 +141,14 @@ function showHelp() {
     console.log('');
     console.log('Prepares a release and pushes the version tag that triggers the CI');
     console.log('release pipeline (.github/workflows/release.yml). CI does all');
-    console.log('publishing: GitHub release + MCPB asset, npm, MCP Registry.');
+    console.log('publishing. Stable releases include GitHub + MCPB, npm and the MCP Registry.');
     console.log('');
     console.log('Options:');
     console.log('  --minor         Bump minor version (default: patch)');
     console.log('  --major         Bump major version (default: patch)');
     console.log('  --skip-tests    Skip full tests (CI builds/verifies MCPB; alpha builds locally)');
-    console.log('  --alpha         Alpha release: publish to npm (alpha tag) from this');
-    console.log('                  machine, no git tag, no CI (needs npm login)');
+    console.log('  --alpha         Push the current branch and alpha-v.X.Y.Z-alpha.N');
+    console.log('                  to trigger CI publishing to npm under the alpha tag only');
     console.log('  --dry-run       Show what would happen without changing anything');
     console.log('  --rehearsal     Push a test-vX.Y.Z tag: CI runs the whole pipeline in');
     console.log('                  safety mode (npm dry-run, DRAFT release, registry');
@@ -241,7 +180,7 @@ function showHelp() {
  */
 async function dispatchRelease(options) {
     if (options.alpha) {
-        printError('--alpha cannot be combined with skip flags or --tag (alpha releases are local npm-only).');
+        printError('--alpha cannot be combined with --skip-npm, --skip-registry, --skip-github-release or --tag.');
         process.exit(1);
     }
     if (options.tag && !/^v\d+\.\d+\.\d+$/.test(options.tag)) {
@@ -383,80 +322,48 @@ async function publishRelease() {
     console.log('╚══════════════════════════════════════════════════════════╝');
     console.log('');
     printStep(`Current version: ${currentVersion}`);
-    printStep(`Release type: ${options.alpha ? 'alpha (npm only, local)' : options.bumpType + ' (via CI)'}`);
+    printStep(`Release type: ${options.alpha ? 'alpha (npm only)' : options.bumpType} via CI`);
     if (options.dryRun) {
         printWarning('DRY RUN MODE - no changes will be made');
     }
     console.log('');
 
-    // ---------------------------------------------------------------- alpha --
-    if (options.alpha) {
-        const newVersion = getAlphaVersion(currentVersion);
-
-        const npmUser = execSilent('npm whoami', { ignoreError: true }).trim();
-        if (!npmUser && !options.dryRun) {
-            printError('Not logged into npm. Please run "npm login" first.');
-            process.exit(1);
-        }
-        if (npmUser) printSuccess(`npm authenticated as: ${npmUser}`);
-
-        printInfo(`Plan: bump ${currentVersion} → ${newVersion}, ${options.skipTests ? 'build' : 'run tests'}, npm publish --tag alpha.`);
-        printInfo('No git tag, no CI, no GitHub release, no MCP Registry.');
-        console.log('');
-
-        if (options.dryRun) {
-            printWarning('DRY RUN - nothing will be changed');
-            return;
-        }
-
-        if (!options.yes && !(await confirm(`Publish alpha ${newVersion} to npm?`))) {
-            printWarning('Aborted, nothing was done.');
-            return;
-        }
-
-        printStep(`Bumping version: ${currentVersion} → ${newVersion}`);
-        updateVersionFiles(newVersion);
-
-        printStep(options.skipTests ? 'Building project...' : 'Running tests (includes build)...');
-        exec(options.skipTests ? 'npm run build' : 'npm test');
-
-        printStep('Publishing to npm (alpha tag)...');
-        exec('npm publish --tag alpha');
-        printSuccess(`Published ${newVersion} to npm under the alpha dist-tag`);
-        printInfo('Note: version files now hold the alpha version and are uncommitted.');
-        printInfo('Set a stable version before the next regular release.');
-        return;
+    const branch = execSilent('git branch --show-current').trim();
+    if (!branch) {
+        printError('Check out a branch before releasing.');
+        process.exit(1);
     }
-
-    // --------------------------------------------------------------- stable --
-    // Patch bumps promote X.Y.Z-alpha.N directly to X.Y.Z; minor/major bump
-    // the version core. The same helper is used by sync-version.js in CI.
-    // Guard: releases are cut from main
-    const branch = execSilent('git rev-parse --abbrev-ref HEAD', { ignoreError: true }).trim();
-    if (branch !== 'main') {
-        printError(`Releases must be cut from main (currently on "${branch}").`);
+    if (!options.alpha && branch !== 'main') {
+        printError(`Stable releases must be cut from main (currently on "${branch}").`);
         process.exit(1);
     }
 
     // Guard: a dirty tree would end up inside the release commit
-    const gitStatus = execSilent('git status --porcelain', { ignoreError: true }).trim();
-    if (gitStatus) {
+    const gitStatus = execSilent('git status --porcelain').trim();
+    if (gitStatus && !options.dryRun) {
         printError('Working tree is not clean. Commit or stash your changes first:');
         console.log(gitStatus);
         process.exit(1);
     }
 
     // Show the full plan and get one confirmation before anything runs
-    const plannedVersion = bumpPreview(currentVersion, options.bumpType);
+    const plannedVersion = options.alpha
+        ? nextAlphaVersion(currentVersion)
+        : nextStableVersion(currentVersion, options.bumpType);
+    const tagName = options.alpha ? `alpha-v.${plannedVersion}` : `v${plannedVersion}`;
     console.log('Release plan:');
     console.log(`  1. ${options.skipTests ? 'Build project' : 'Run tests'} (local, nothing changed yet)`);
     console.log(`  2. Bump version ${currentVersion} → ${plannedVersion} and commit`);
-    console.log(`  3. Push main + tag v${plannedVersion} to origin — this starts the CI release:`);
-    console.log('     build MCPB → publish npm → GitHub release with .mcpb asset');
-    console.log('     (picked up by the Claude directory) → publish MCP Registry');
+    console.log(`  3. Push ${branch} + tag ${tagName} to origin — this starts the CI release:`);
+    if (options.alpha) {
+        console.log('     publish to npm with --tag alpha only');
+    } else {
+        console.log('     build MCPB → publish npm → GitHub release with .mcpb asset');
+        console.log('     (picked up by the Claude directory) → publish MCP Registry');
+    }
     console.log('');
 
-    if (!options.dryRun && !options.yes && !(await confirm(`Release v${plannedVersion} now?`))) {
+    if (!options.dryRun && !options.yes && !(await confirm(`Release ${tagName} now?`))) {
         printWarning('Aborted, nothing was done.');
         return;
     }
@@ -473,26 +380,31 @@ async function publishRelease() {
     console.log('');
 
     // Step 2: bump version
-    const bumpCommand = options.bumpType === 'minor' ? 'npm run bump:minor' :
-                        options.bumpType === 'major' ? 'npm run bump:major' :
-                        'npm run bump';
-    let newVersion = currentVersion;
+    const bumpCommands = {
+        alpha: 'npm run bump -- --alpha',
+        patch: 'npm run bump',
+        minor: 'npm run bump:minor',
+        major: 'npm run bump:major',
+    };
+    const bumpCommand = bumpCommands[options.alpha ? 'alpha' : options.bumpType];
     printStep('Step 2/3: Bumping version...');
     if (options.dryRun) {
         printWarning(`Would run: ${bumpCommand}`);
     } else {
         exec(bumpCommand);
-        newVersion = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')).version;
+        const newVersion = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')).version;
+        if (newVersion !== plannedVersion) {
+            throw new Error(`Expected version ${plannedVersion}, got ${newVersion}`);
+        }
         printSuccess(`Version bumped: ${currentVersion} → ${newVersion}`);
     }
     console.log('');
 
     // Step 3: commit, tag, push — the tag push triggers the CI release
-    const tagName = `v${newVersion}`;
     printStep('Step 3/3: Committing, tagging, and pushing...');
     if (options.dryRun) {
         printWarning(`Would commit version files and create tag ${tagName}`);
-        printWarning(`Would push main and ${tagName} to origin (tag push triggers CI release)`);
+        printWarning(`Would push ${branch} and ${tagName} to origin (tag push triggers CI release)`);
         console.log('');
         printWarning('This was a DRY RUN - nothing was changed');
         return;
@@ -501,24 +413,28 @@ async function publishRelease() {
     exec('git add package.json package-lock.json server.json src/version.ts manifest.json');
     exec(`git commit -m "Release ${tagName}
 
-Automated release commit with version bump from ${currentVersion} to ${newVersion}"`);
+Automated release commit with version bump from ${currentVersion} to ${plannedVersion}"`);
     printSuccess('Version files committed');
 
     exec(`git tag ${tagName}`);
     printSuccess(`Tag ${tagName} created`);
 
-    exec('git push origin main');
-    exec(`git push origin ${tagName}`);
-    printSuccess(`Pushed main and ${tagName} — CI release started`);
+    exec(`git push --atomic origin HEAD refs/tags/${tagName}`);
+    printSuccess(`Pushed ${branch} and ${tagName} — CI release started`);
     console.log('');
 
     console.log('╔══════════════════════════════════════════════════════════╗');
     console.log('║              🚀 Release handed off to CI 🚀              ║');
     console.log('╚══════════════════════════════════════════════════════════╝');
     console.log('');
-    printSuccess(`Version: ${newVersion}`);
+    printSuccess(`Version: ${plannedVersion}`);
     printInfo(`Watch the release run: ${REPO_URL}/actions/workflows/release.yml`);
     console.log('');
+    if (options.alpha) {
+        printInfo('CI will publish to npm under the alpha dist-tag.');
+        printInfo('Re-run failed jobs in GitHub Actions to retry.');
+        return;
+    }
     console.log('CI will now: build the MCPB → create the GitHub release with the');
     console.log('.mcpb asset → publish to npm → publish to the MCP Registry.');
     console.log('');

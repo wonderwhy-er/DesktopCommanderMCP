@@ -1,6 +1,10 @@
 # Release pipeline for Desktop Commander.
 #
-# Two ways to start a release:
+# Alpha: `npm run release:alpha` pushes alpha-v.X.Y.Z-alpha.N.
+# Only publish_alpha runs for these tags. Keep it in release.yml because
+# npm's trusted publisher is configured for this workflow filename.
+#
+# Two ways to start a stable release:
 #
 #   1. Terminal: `npm run release` locally — tests, bumps, commits, pushes the
 #      vX.Y.Z tag. The tag push triggers this workflow, which does all
@@ -60,7 +64,7 @@ name: Release
 
 on:
   push:
-    tags: ['v*', 'test-v*']
+    tags: ['v*', 'test-v*', 'alpha-v.*']
   workflow_dispatch:
     inputs:
       bump:
@@ -102,7 +106,7 @@ on:
 
 permissions:
   contents: write   # create the GitHub release + upload the .mcpb asset; push the bump commit/tag in cut mode
-  id-token: write   # MCP Registry OIDC login
+  id-token: write   # npm and MCP Registry OIDC login
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
@@ -121,6 +125,10 @@ jobs:
   # writes to origin. The .mcpb and the bumped version files cross to the
   # publishing jobs as an artifact — separate runners share no filesystem.
   prepare:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      startsWith(github.ref, 'refs/tags/test-v')
     runs-on: ubuntu-24.04
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
@@ -399,7 +407,8 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.publish_ref }}
 
-      - name: Setup Node
+      - &setup_release_node
+        name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -431,7 +440,8 @@ jobs:
       # npm auth: OIDC trusted publishing — no token, no secret. Configured on
       # npmjs.com (package Settings → Trusted Publisher → this repo +
       # release.yml). Needs npm >= 11.5.1; Node 22 bundles npm 10, so upgrade.
-      - name: Upgrade npm for OIDC trusted publishing
+      - &upgrade_release_npm
+        name: Upgrade npm for OIDC trusted publishing
         run: npm install -g npm@latest && npm --version
 
       - name: Publish to npm
@@ -448,6 +458,48 @@ jobs:
             npm publish
           fi
           echo "- npm: https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/$VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+  publish_alpha:
+    if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/alpha-v.')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - *setup_release_node
+
+      - name: Verify alpha tag and version files
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          ALPHA_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$'
+          if [[ ! "$VERSION" =~ $ALPHA_PATTERN || "$GITHUB_REF_NAME" != "alpha-v.$VERSION" ]]; then
+            echo "Expected alpha-v.X.Y.Z-alpha.N matching package.json=$VERSION, got $GITHUB_REF_NAME"
+            exit 1
+          fi
+          node scripts/sync-version.js
+          git diff --exit-code -- package-lock.json server.json src/version.ts
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Install dependencies and build
+        run: npm ci
+      - *upgrade_release_npm
+
+      - name: Publish alpha to npm
+        run: |
+          if PUBLISHED_SHA=$(npm view "@wonderwhy-er/desktop-commander@$VERSION" gitHead 2>/dev/null); then
+            if [ "$PUBLISHED_SHA" != "$(git rev-parse HEAD)" ]; then
+              echo "npm already has $VERSION from another or unknown commit"
+              exit 1
+            fi
+            echo "This commit is already published as $VERSION"
+          else
+            npm publish --tag alpha
+          fi
+          URL="https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/$VERSION"
+          echo "- npm alpha: $URL" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: [prepare, publish_npm]

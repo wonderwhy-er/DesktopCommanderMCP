@@ -25,4 +25,12 @@ function nextStableVersion(version, bumpType = 'patch') {
     }
 }
 
-module.exports = { nextStableVersion };
+// Start a series on the next patch, then keep the same core until promotion.
+function nextAlphaVersion(version) {
+    const alpha = /^(\d+\.\d+\.\d+)-alpha\.(\d+)$/.exec(version);
+    if (alpha) return `${alpha[1]}-alpha.${Number(alpha[2]) + 1}`;
+    if (version.includes('-')) throw new Error(`Invalid alpha base version: ${version}`);
+    return `${nextStableVersion(version)}-alpha.0`;
+}
+
+module.exports = { nextStableVersion, nextAlphaVersion };

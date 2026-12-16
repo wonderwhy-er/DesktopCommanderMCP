@@ -1,7 +1,7 @@
 # Release Guide for Desktop Commander MCP
 
-Releases are published by CI (`.github/workflows/release.yml`). A release goes to
-**four places from one trigger**:
+GitHub Actions publishes releases through [release.yml](.github/workflows/release.yml).
+[Alpha releases](#alpha-releases) go only to npm. A stable release reaches four places.
 
 1. **npm** — `@wonderwhy-er/desktop-commander`
 2. **GitHub release** — with the `desktop-commander-<version>.mcpb` asset attached
@@ -123,23 +123,33 @@ git push origin :refs/tags/test-vX.Y.Z && git tag -d test-vX.Y.Z
 
 Click **"Re-run failed jobs"** on the failed Actions run. Publish steps are
 idempotent (already-published targets are skipped), so the re-run finishes only
-what's missing. If the failure needed a workflow fix, land the fix on `main`
-first and use `--tag=vX.Y.Z` / the UI `tag` field instead — dispatch runs
-`main`'s copy of the workflow.
+what's missing. For a stable release that needs a workflow fix, land the fix on
+`main` first and use `--tag=vX.Y.Z` or the UI `tag` field to run the updated workflow.
 
 ## Alpha releases
 
+Run from a clean branch that contains this workflow. The command pushes the
+current branch, including any local commits, and its new tag to `origin`.
+
 ```bash
-npm run release:alpha    # 0.2.47 → 0.2.48-alpha.0 → npm only, under the alpha dist-tag
+npm run release:alpha -- --dry-run  # preview the branch, version and tag
+npm run release:alpha               # 0.3.6 → 0.3.7-alpha.0 → 0.3.7-alpha.1
 ```
 
-Alphas are the one flow that still publishes from your machine (needs
-`npm login`). No git tag, no CI, no GitHub release, no registry — CI
-intentionally refuses publishing pre-release tags. After alpha testing,
-choose `bump=patch` in the GitHub Actions release workflow to promote
-`0.3.2-alpha.N` directly to stable `0.3.2`.
+After confirmation, the script runs tests, updates the version files, commits
+them and pushes the branch and tag together. To skip the tests and still
+build locally, use `npm run release:alpha -- --skip-tests`.
 
-Install an alpha with: `npm install -g @wonderwhy-er/desktop-commander@alpha`
+A tag such as `alpha-v.0.3.7-alpha.0` triggers
+`publish_alpha` in [Release](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml).
+The job checks the tag and version files, builds the package and runs
+`npm publish --tag alpha`. No local npm login is needed. The `latest` tag,
+stable MCPB manifest, GitHub releases and MCP Registry stay unchanged.
+On retry, the job skips an existing npm version only if its commit matches the tag.
+
+Install with `npm install -g @wonderwhy-er/desktop-commander@alpha`.
+Once `main` contains the tested alpha, a patch release promotes
+`0.3.7-alpha.N` directly to `0.3.7`.
 
 ## Repository-root MCPB manifest (discovery experiment)
 
@@ -216,8 +226,8 @@ refuses to publish if the tag and those files disagree.
   or registry API changed; check the workflow's install step, re-run.
 - **"Version mismatch" in CI**: the tag doesn't match `package.json`/
   `server.json` — the tag was cut by hand. Delete the tag, use the script.
-- **Tag exists but no workflow ran**: the tagged commit predates
-  `release.yml` on that ref, or the tag doesn't match `v*`. Use
-  `npm run release -- --tag=vX.Y.Z` to release it via dispatch.
+- **Tag exists but no workflow ran**: check that the tagged commit's
+  `release.yml` includes the matching trigger (`v*`, `test-v*` or `alpha-v.*`).
+  For stable releases, use `npm run release -- --tag=vX.Y.Z` to retry via dispatch.
 - **Same-version re-release**: npm and the registry both refuse duplicate
   versions — that's what makes re-runs safe. To ship a fix, bump again.
