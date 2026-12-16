@@ -8,7 +8,7 @@
  *
  * Both paths test, bump and commit the version, then push the branch and
  * tag together. Stable vX.Y.Z releases from main publish npm, GitHub + MCPB
- * and the MCP Registry. An alpha-version.X.Y.Z-alpha.N tag from any branch
+ * and the MCP Registry. An alpha-v.X.Y.Z-alpha.N tag from any branch
  * publishes only to the npm alpha channel.
  */
 
@@ -147,7 +147,7 @@ function showHelp() {
     console.log('  --minor         Bump minor version (default: patch)');
     console.log('  --major         Bump major version (default: patch)');
     console.log('  --skip-tests    Skip full tests (CI builds/verifies MCPB; alpha builds locally)');
-    console.log('  --alpha         Push the current branch and alpha-version.X.Y.Z-alpha.N');
+    console.log('  --alpha         Push the current branch and alpha-v.X.Y.Z-alpha.N');
     console.log('                  to trigger CI publishing to npm under the alpha tag only');
     console.log('  --dry-run       Show what would happen without changing anything');
     console.log('  --rehearsal     Push a test-vX.Y.Z tag: CI runs the whole pipeline in');
@@ -350,7 +350,7 @@ async function publishRelease() {
     const plannedVersion = options.alpha
         ? nextAlphaVersion(currentVersion)
         : nextStableVersion(currentVersion, options.bumpType);
-    const tagName = options.alpha ? `alpha-version.${plannedVersion}` : `v${plannedVersion}`;
+    const tagName = options.alpha ? `alpha-v.${plannedVersion}` : `v${plannedVersion}`;
     console.log('Release plan:');
     console.log(`  1. ${options.skipTests ? 'Build project' : 'Run tests'} (local, nothing changed yet)`);
     console.log(`  2. Bump version ${currentVersion} → ${plannedVersion} and commit`);

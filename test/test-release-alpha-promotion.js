@@ -91,14 +91,14 @@ test('alpha CLI pushes the version commit and its tag together from a feature br
     git('add', '.');
     git('commit', '-m', 'Stable version');
     const initial = git('rev-parse', 'HEAD');
-    assert.match(release('--dry-run'), /alpha-version\.0\.3\.7-alpha\.0/);
+    assert.match(release('--dry-run'), /alpha-v\.0\.3\.7-alpha\.0/);
     assert.equal(git('rev-parse', 'HEAD'), initial);
     assert.equal(git('ls-remote', 'origin'), '');
 
     for (const [version, args] of [['0.3.7-alpha.0', []], ['0.3.7-alpha.1', ['--skip-tests']]]) {
         release(...args);
         const head = git('rev-parse', 'HEAD');
-        const tag = `refs/tags/alpha-version.${version}`;
+        const tag = `refs/tags/alpha-v.${version}`;
         assert.equal(git('ls-remote', 'origin', tag), `${head}\t${tag}`);
         assert.equal(git('ls-remote', 'origin', 'refs/heads/feature/alpha'), `${head}\trefs/heads/feature/alpha`);
         assert.equal(json(path.join(tmp, 'package.json')).version, version);

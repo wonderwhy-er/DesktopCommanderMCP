@@ -1,6 +1,6 @@
 # Release pipeline for Desktop Commander.
 #
-# Alpha: `npm run release:alpha` pushes alpha-version.X.Y.Z-alpha.N.
+# Alpha: `npm run release:alpha` pushes alpha-v.X.Y.Z-alpha.N.
 # Only publish_alpha runs for these tags. Keep it in release.yml because
 # npm's trusted publisher is configured for this workflow filename.
 #
@@ -64,7 +64,7 @@ name: Release
 
 on:
   push:
-    tags: ['v*', 'test-v*', 'alpha-version.*']
+    tags: ['v*', 'test-v*', 'alpha-v.*']
   workflow_dispatch:
     inputs:
       bump:
@@ -460,7 +460,7 @@ jobs:
           echo "- npm: https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/$VERSION" >> "$GITHUB_STEP_SUMMARY"
 
   publish_alpha:
-    if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/alpha-version.')
+    if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/alpha-v.')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -475,8 +475,8 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           ALPHA_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$'
-          if [[ ! "$VERSION" =~ $ALPHA_PATTERN || "$GITHUB_REF_NAME" != "alpha-version.$VERSION" ]]; then
-            echo "Expected alpha-version.X.Y.Z-alpha.N matching package.json=$VERSION, got $GITHUB_REF_NAME"
+          if [[ ! "$VERSION" =~ $ALPHA_PATTERN || "$GITHUB_REF_NAME" != "alpha-v.$VERSION" ]]; then
+            echo "Expected alpha-v.X.Y.Z-alpha.N matching package.json=$VERSION, got $GITHUB_REF_NAME"
             exit 1
           fi
           node scripts/sync-version.js

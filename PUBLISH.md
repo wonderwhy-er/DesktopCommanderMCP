@@ -140,7 +140,7 @@ After confirmation, the script runs tests, updates the version files, commits
 them and pushes the branch and tag together. To skip the tests and still
 build locally, use `npm run release:alpha -- --skip-tests`.
 
-A tag such as `alpha-version.0.3.7-alpha.0` triggers
+A tag such as `alpha-v.0.3.7-alpha.0` triggers
 `publish_alpha` in [Release](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml).
 The job checks the tag and version files, builds the package and runs
 `npm publish --tag alpha`. No local npm login is needed. The `latest` tag,
@@ -227,7 +227,7 @@ refuses to publish if the tag and those files disagree.
 - **"Version mismatch" in CI**: the tag doesn't match `package.json`/
   `server.json` — the tag was cut by hand. Delete the tag, use the script.
 - **Tag exists but no workflow ran**: check that the tagged commit's
-  `release.yml` includes the matching trigger (`v*`, `test-v*` or `alpha-version.*`).
+  `release.yml` includes the matching trigger (`v*`, `test-v*` or `alpha-v.*`).
   For stable releases, use `npm run release -- --tag=vX.Y.Z` to retry via dispatch.
 - **Same-version re-release**: npm and the registry both refuse duplicate
   versions — that's what makes re-runs safe. To ship a fix, bump again.
