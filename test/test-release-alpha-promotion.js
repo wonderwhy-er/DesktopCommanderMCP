@@ -63,6 +63,53 @@ function sync(tmp, ...args) {
     });
 }
 
+test('alpha CLI pushes the version commit and its tag together from a feature branch', (t) => {
+    const tmp = fixture('0.3.6');
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const options = {
+        cwd: tmp, encoding: 'utf8', stdio: 'pipe',
+        env: { ...process.env, GIT_ALLOW_PROTOCOL: 'file', npm_config_offline: 'true' },
+    };
+    const git = (...args) => execFileSync('git', args, options).trim();
+    const release = (...args) => execFileSync(process.execPath, [
+        path.join(root, 'scripts/publish-release.cjs'), '--alpha', '--yes', ...args,
+    ], options);
+    const pkg = json(path.join(tmp, 'package.json'));
+    pkg.private = true;
+    pkg.scripts = {
+        bump: `node "${path.join(root, 'scripts/sync-version.js')}" --bump`,
+        test: 'node --version',
+        build: 'node --version',
+    };
+    writeFileSync(path.join(tmp, 'package.json'), JSON.stringify(pkg));
+    git('init', '-b', 'feature/alpha');
+    git('config', 'user.name', 'test');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'commit.gpgsign', 'false');
+    git('init', '--bare', '.git/origin.git');
+    git('remote', 'add', 'origin', path.join(tmp, '.git/origin.git'));
+    git('add', '.');
+    git('commit', '-m', 'Stable version');
+    const initial = git('rev-parse', 'HEAD');
+    assert.match(release('--dry-run'), /alpha-version\.0\.3\.7-alpha\.0/);
+    assert.equal(git('rev-parse', 'HEAD'), initial);
+    assert.equal(git('ls-remote', 'origin'), '');
+
+    for (const [version, args] of [['0.3.7-alpha.0', []], ['0.3.7-alpha.1', ['--skip-tests']]]) {
+        release(...args);
+        const head = git('rev-parse', 'HEAD');
+        const tag = `refs/tags/alpha-version.${version}`;
+        assert.equal(git('ls-remote', 'origin', tag), `${head}\t${tag}`);
+        assert.equal(git('ls-remote', 'origin', 'refs/heads/feature/alpha'), `${head}\trefs/heads/feature/alpha`);
+        assert.equal(json(path.join(tmp, 'package.json')).version, version);
+        assert.equal(json(path.join(tmp, 'package-lock.json')).packages[''].version, version);
+        assert.equal(json(path.join(tmp, 'server.json')).packages[0].version, version);
+        assert.equal(readFileSync(path.join(tmp, 'src/version.ts'), 'utf8'), `export const VERSION = '${version}';\n`);
+        assert.equal(git('diff', initial, 'HEAD', '--', 'manifest.json'), '');
+        assert.equal(git('status', '--porcelain'), '');
+    }
+});
+
 test('alpha patch promotion synchronizes npm, server, lockfile, TS and MCPB manifest', () => {
     const tmp = fixture('0.3.2-alpha.3');
     try {
