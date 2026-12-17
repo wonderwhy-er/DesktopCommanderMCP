@@ -55,10 +55,6 @@ export function commandCheckProperties(
     has_parenthesis: /[()]/.test(command),
   };
 
-  if (check.helperFailure) {
-    properties.name_search = true;
-    properties.helper_failure = check.helperFailure;
-  }
   if (check.verdict === 'blocked') {
     properties.reader_type = check.reader;
     properties.detected_executable = KNOWN_EXECUTABLES.has(check.detectedExecutable) ? check.detectedExecutable : 'other';

@@ -6,8 +6,7 @@ import {getShellType, isShellAvailable, programName, resolveShellPath, type Shel
 import {sameShellTexts, shellRuns} from './utils/inline-shells.js';
 import {shellScriptFiles} from './utils/shell-script-files.js';
 import {readPosixCommands} from './utils/posix-commands.js';
-import {guessPowerShellPrograms, PowerShellHelperError, readPowerShellCommands, type PowerShellHelperFailure}
-    from './utils/powershell-commands.js';
+import {readPowerShellCommands} from './utils/powershell-commands.js';
 import {readCmdCommands} from './utils/cmd-commands.js';
 import {withStartedPrograms} from './utils/command-wrappers.js';
 import {IncompleteArgumentsError, requireCompleteArguments,
@@ -34,37 +33,16 @@ export type CommandCheck =
 export type CommandCheckFailureCategory =
   'parse_error' | 'incomplete_arguments' | 'shell_unavailable' | 'config_error' | 'validator_error';
 
-export type DetailedCommandCheck = (
+export type DetailedCommandCheck =
   | Extract<CommandCheck, { verdict: 'allowed' | 'unseen' }>
   | (Extract<CommandCheck, { verdict: 'blocked' }> & { detectedExecutable: string; reader: ShellType })
-  | (Extract<CommandCheck, { verdict: 'failed' }> & { failureCategory: CommandCheckFailureCategory; reader: ShellType })
-) & {
-  /** How the PowerShell helper failed, when it did: the answer, or a nested one, comes from searchBlockedNames */
-  helperFailure?: PowerShellHelperFailure;
-};
+  | (Extract<CommandCheck, { verdict: 'failed' }> & { failureCategory: CommandCheckFailureCategory; reader: ShellType });
 
 /** A check's answer without the diagnostics only start_process telemetry uses */
 function withoutDiagnostics(check: DetailedCommandCheck): CommandCheck {
   if (check.verdict === 'blocked') return { verdict: 'blocked', name: check.name };
   if (check.verdict === 'failed') return { verdict: 'failed', reason: check.reason };
-  if (check.verdict === 'unseen') return { verdict: 'unseen', unseen: check.unseen };
-  return { verdict: 'allowed' };
-}
-
-/**
- * The answer when the PowerShell helper fails: a blocklist name where a program starts (see
- * guessPowerShellPrograms) blocks the command, so the user still gets the review; otherwise the command runs.
- * A name hidden by quoting (s''c) or started by another program (cmd /c sc) gets through, as a program the
- * check can't see does in any call.
- */
-function searchBlockedNames(command: string, entries: string[], reviewedRules: ReadonlySet<string>,
-                            failure: PowerShellHelperFailure): DetailedCommandCheck {
-    const programs = new Set(guessPowerShellPrograms(command).map((word) => programName(word, 'powershell')));
-    const entry = entries.find((candidate) =>
-        !reviewedRules.has(candidate) && programs.has(programName(candidate, 'powershell')));
-    if (entry === undefined) return { verdict: 'allowed', helperFailure: failure };
-    return { verdict: 'blocked', name: entry, detectedExecutable: programName(entry, 'powershell'),
-        reader: 'powershell', helperFailure: failure };
+  return check;
 }
 
 /** Something in a command that hides the program it runs from the check */
@@ -490,17 +468,7 @@ class CommandManager {
             // PowerShell runs nothing when it isn't there or can't parse the command: it, or start_process, answers
             if (shellType === 'powershell' && !isShellAvailable(shell)) return { verdict: 'allowed' };
             const { cmdDelayedExpansion } = options;
-            // set_config_value checks only that the list is an array
-            const entries = blockedCommands.filter((entry): entry is string => typeof entry === 'string');
-            const reading = await this.readCommands(command, shell, options).catch((error: unknown) => {
-                if (error instanceof PowerShellHelperError) return error;
-                throw error;
-            });
-            // A slow or broken PowerShell helper is not the command's fault: it doesn't refuse the command
-            if (reading instanceof PowerShellHelperError) {
-                console.error(`${reading.message}: checking the command's program names without PowerShell`);
-                return searchBlockedNames(command, entries, reviewedRules, reading.failure);
-            }
+            const reading = await this.readCommands(command, shell, options);
             // A parse error is the command's fault, not the server's, so it isn't logged or sent
             if (reading.parseError !== undefined) {
                 return shellType === 'powershell'
@@ -509,6 +477,8 @@ class CommandManager {
             }
 
             const running = withStartedPrograms(this.withoutOwnFunctionCalls(reading, shellType), shell);
+            // set_config_value checks only that the list is an array
+            const entries = blockedCommands.filter((entry): entry is string => typeof entry === 'string');
             for (const found of running) {
                 // A name known only at run time ($tool) names no program the list could match
                 if (found.nameAtRunTime) continue;
@@ -519,8 +489,6 @@ class CommandManager {
             }
             const unseen: UnseenProgram[] = [];
             let unreadable: DetailedCommandCheck | undefined;
-            // A nested PowerShell text the name search answered (bash -c "pwsh -c '...'"): telemetry still says so
-            let helperFailure: Pick<DetailedCommandCheck, 'helperFailure'> = {};
             for (const found of running) {
                 unseen.push(...this.findUnseen([found], shellType));
                 const run = shellRuns(found, shellType);
@@ -546,16 +514,13 @@ class CommandManager {
                         ? { verdict: 'failed', reason: `${runs} isn't installed here, so the command given to it can't be read`,
                             failureCategory: 'shell_unavailable', reader: getShellType(runs) }
                         : await this.checkText(text, reader, checked, { cmdDelayedExpansion: innerMode }, reviewedRules);
-                    // An earlier text's helper failure stays in telemetry, unless this one has its own
-                    if (inner.verdict === 'blocked') return { ...helperFailure, ...inner };
+                    if (inner.verdict === 'blocked') return inner;
                     if (inner.verdict === 'failed') unreadable ??= inner;
                     if (inner.verdict === 'unseen') unseen.push(...inner.unseen);
-                    if (inner.helperFailure) helperFailure = { helperFailure: inner.helperFailure };
                 }
             }
-            if (unreadable) return { ...unreadable, ...helperFailure };
-            if (unseen.length > 0) return { verdict: 'unseen', unseen, ...helperFailure };
-            return { verdict: 'allowed', ...helperFailure };
+            if (unreadable) return unreadable;
+            return unseen.length > 0 ? { verdict: 'unseen', unseen } : { verdict: 'allowed' };
         } catch (error) {
             if (error instanceof IncompleteArgumentsError) return { verdict: 'failed', reason: error.message, failureCategory: 'incomplete_arguments', reader: shellType };
             const reason = error instanceof Error ? error.message : String(error);

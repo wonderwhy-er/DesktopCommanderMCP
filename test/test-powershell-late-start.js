@@ -1,13 +1,13 @@
 /**
- * A PowerShell helper that misses its start's time limit keeps starting: the waiting check fails, a check while
- * it is still starting fails at once, and once it answers, the same process answers the next checks. One that
- * still hasn't answered at the late-start limit is stopped. Stand-in helpers with short limits keep this fast.
+ * A PowerShell helper that misses its start's time limit keeps starting: the waiting check fails, and the next
+ * check waits for the same process and gets its answer. One that still hasn't answered at the late-start limit is
+ * stopped. Stand-in helpers with short limits keep this fast.
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { waitUntil } from './helpers/wait.js';
 
-const LIMITS = { startMs: 300, answerMs: 2000, lateStartMs: 3000 };
+const LIMITS = { startMs: 1500, answerMs: 2000, lateStartMs: 4000 };
+const START_TIMEOUT = { message: 'PowerShell did not answer in 1.5 seconds' };
 
 /** A stand-in helper that starts reading requests only after `delayMs`, then answers each with an empty reading */
 function startsAfter(delayMs) {
@@ -43,28 +43,26 @@ describe('a PowerShell helper that starts late', () => {
     return made;
   }
 
-  test('fails the waiting check, then the same process answers once it has started', async () => {
-    const slow = helper(startsAfter(1000));
-    await assert.rejects(slow.read('Get-Date'),
-      { message: 'PowerShell did not answer in 0.3 seconds', failure: 'start_timeout' });
+  // It starts answering at 1.8 s: after the first check's limit (1.5 s), well before the second's (3 s)
+  test("fails the waiting check, then the next check gets the same process's answer", async () => {
+    const slow = helper(startsAfter(1800));
+    await assert.rejects(slow.read('Get-Date'), START_TIMEOUT);
     const pid = slow.pid;
     assert.notEqual(pid, undefined, 'it keeps starting');
-    const started = Date.now();
-    await assert.rejects(slow.read('Get-Date'), { message: 'PowerShell is still starting', failure: 'start_timeout' });
-    assert.ok(Date.now() - started < LIMITS.startMs, 'a check while it is still starting fails without waiting');
-    let reading;
-    await waitUntil(async () => (reading = await slow.read('Get-Date').catch(() => undefined)) !== undefined,
-      5000, 'the helper answers');
-    assert.deepEqual(reading, { commands: [], functions: [] });
+    assert.deepEqual(await slow.read('Get-Date'), { commands: [], functions: [] });
     assert.equal(slow.pid, pid, 'the process that started late answers, not a new one');
   });
 
-  test('a helper still not answering at the late-start limit is stopped', async () => {
+  test('one still not answering at the late-start limit is stopped, and the next check starts a new one', async () => {
     const never = helper('setInterval(() => {}, 1 << 30)');
-    await assert.rejects(never.read('Get-Date'), { failure: 'start_timeout' });
-    assert.notEqual(never.pid, undefined);
-    await waitUntil(() => never.pid === undefined, LIMITS.lateStartMs + 2000, 'the helper is stopped');
-    await assert.rejects(never.read('Get-Date'), { message: 'PowerShell did not answer in 0.3 seconds' },
-      'the next check starts a new helper and waits for it again');
+    await assert.rejects(never.read('Get-Date'), START_TIMEOUT);
+    const pid = never.pid;
+    assert.notEqual(pid, undefined, 'kept after the first check failed at 1.5 s');
+    await assert.rejects(never.read('Get-Date'), START_TIMEOUT);
+    assert.equal(never.pid, pid, 'kept after the second check failed at 3 s');
+    await assert.rejects(never.read('Get-Date'), START_TIMEOUT);
+    assert.equal(never.pid, undefined, 'stopped when the third check failed at 4.5 s, past the 4 s limit');
+    await assert.rejects(never.read('Get-Date'), START_TIMEOUT);
+    assert.ok(never.pid !== undefined && never.pid !== pid, 'the next check started a new helper');
   });
 });
