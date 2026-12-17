@@ -799,7 +799,7 @@ export class MCPDevice {
             console.error(`❌ Tool call ${tool_name} failed:`, error?.message);
             const timedOut = error?.code === ErrorCode.RequestTimeout || error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError';
             observeTransport({ stage: 'tool_call_completed', operation, outcome: timedOut ? 'timeout' : 'exception', ...observation });
-            await this.reportToolCallFailure(call_id, tool_name, error, metadata.origin_instance);
+            await this.reportToolCallFailure(call_id, tool_name, error);
             return;
         }
 
@@ -808,21 +808,21 @@ export class MCPDevice {
         const outcome = result?.isError === true ? 'tool_error' : 'success';
         observeTransport({ stage: 'tool_call_completed', operation, outcome, ...observation });
         try {
-            await this.remoteChannel.updateCallResult(call_id, 'completed', result, null, metadata.origin_instance);
+            await this.remoteChannel.updateCallResult(call_id, 'completed', result);
         } catch (error: any) {
             console.error(`❌ Tool call ${tool_name} failed:`, error?.message);
-            await this.reportToolCallFailure(call_id, tool_name, error, metadata.origin_instance);
+            await this.reportToolCallFailure(call_id, tool_name, error);
         }
     }
 
     /** Reports a tool call that failed, or whose result couldn't be saved, and writes its "failed" row. */
-    private async reportToolCallFailure(call_id: string, tool_name: string, error: any, originInstance?: string) {
+    private async reportToolCallFailure(call_id: string, tool_name: string, error: any) {
         // The failure path must not fail: handleNewToolCall's promise is discarded
         // at every call site, so a throw here becomes an unhandled rejection
         // and takes the device process down.
         try {
             await captureRemote('remote_device_tool_call_failed', { error, tool_name });
-            await this.remoteChannel.updateCallResult(call_id, 'failed', null, error?.message ?? 'Unknown error', originInstance);
+            await this.remoteChannel.updateCallResult(call_id, 'failed', null, error?.message ?? 'Unknown error');
         } catch (reportError: any) {
             console.error(`❌ Could not report failure for ${call_id}:`, reportError?.message);
         }

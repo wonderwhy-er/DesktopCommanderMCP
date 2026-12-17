@@ -14,13 +14,9 @@ the winning route as `mqtt`, `broadcast` or `recovery`. Join the events by `call
 The device emits `tool_call_completed` with `success`, `tool_error`, `timeout` or
 `exception` before writing the result.
 
-With MQTT off and a known origin, each terminal write attempt emits
-`publish_from_device` with operation `result_write`. The device reports
-`result_saved`, `tool_error_saved` or `failure_saved` only when the database
-updates exactly one row. It reports `no_matching_row` for zero rows,
-`write_unconfirmed` for a missing or unexpected count, and `write_failed` for a
-database error. If the device then saves a failure message, the same `call_id`
-also gets `failure_saved`.
+The device emits no transport event for database writes. Older devices can
+still report `publish_from_device` for Broadcast. A device completion alone
+does not confirm that the result was saved.
 
 This receiver accepts the three required identifiers plus the optional legacy
 `IS_MQTT_EXECUTION_ENABLED` boolean for compatibility with existing backend publishers.

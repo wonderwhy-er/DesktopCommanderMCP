@@ -8,8 +8,6 @@ const OUTCOMES = [
     'selected', 'observed', 'started',
     'mqtt', 'broadcast', 'recovery',
     'success', 'tool_error', 'exception', 'timeout',
-    'result_saved', 'tool_error_saved', 'failure_saved',
-    'write_failed', 'no_matching_row', 'write_unconfirmed',
 ] as const;
 
 export type TransportOutcome = typeof OUTCOMES[number];
@@ -22,7 +20,6 @@ type TransportObservation = {
     userId: string | undefined;
     transport?: 'broadcast' | 'mqtt';
     outcome?: TransportOutcome;
-    timestampUtc?: string;
     toolName?: string;
     operation?: string;
     operationId?: string;
@@ -33,7 +30,7 @@ type TransportObservation = {
 /** Record a device transport checkpoint without affecting command handling. */
 export function observeTransport(input: TransportObservation) {
     try {
-        const timestamp_utc = input.timestampUtc ?? new Date().toISOString();
+        const timestamp_utc = new Date().toISOString();
         const { callId, deviceId, userId, payload } = input;
         if (typeof input.stage !== 'string' || !input.stage) return null;
         if (typeof callId !== 'string' || !ID.test(callId) ||

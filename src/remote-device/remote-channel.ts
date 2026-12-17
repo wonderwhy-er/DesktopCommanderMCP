@@ -1,6 +1,6 @@
 import { createClient, SupabaseClient, Session, UserResponse, User, RealtimeChannel } from '@supabase/supabase-js';
 import { captureRemote } from '../utils/capture.js';
-import { observeTransport, type TransportOutcome } from './transport-telemetry.js';
+import { observeTransport } from './transport-telemetry.js';
 import { RealtimeHealthTelemetry } from './realtime-health-telemetry.js';
 import { rolloutManager } from './rollouts.js';
 import { VERSION } from '../version.js';
@@ -1591,7 +1591,7 @@ export class RemoteChannel {
         return true;
     }
 
-    async updateCallResult(callId: string, status: string, result: any = null, errorMessage: string | null = null, originInstance?: string): Promise<void> {
+    async updateCallResult(callId: string, status: string, result: any = null, errorMessage: string | null = null): Promise<void> {
         if (!this.client) {
             throw new Error('Client not initialized');
         }
@@ -1620,36 +1620,10 @@ export class RemoteChannel {
             );
         }
 
-        // The write triggers Broadcast, and the channel identity can change before it returns.
-        const broadcastObservation = {
-            callId,
-            deviceId: this.deviceId,
-            userId: this.user?.id,
-            timestampUtc: new Date().toISOString(),
-        };
         const { error, count } = await this.client
             .from('mcp_remote_calls')
             .update(updateData, { count: 'exact' })
             .eq('id', callId);
-
-        const hasResultDoorbell = originInstance && (status === 'completed' || status === 'failed');
-        if (hasResultDoorbell && !rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED')) {
-            // Cleanup can delete the call before this write. Only one updated row confirms a save.
-            let outcome: TransportOutcome;
-            if (error) outcome = 'write_failed';
-            else if (count === 0) outcome = 'no_matching_row';
-            else if (count !== 1) outcome = 'write_unconfirmed';
-            else if (status === 'failed') outcome = 'failure_saved';
-            else outcome = result?.isError === true ? 'tool_error_saved' : 'result_saved';
-
-            observeTransport({
-                ...broadcastObservation,
-                stage: 'publish_from_device',
-                operation: 'result_write',
-                outcome,
-                transport: 'broadcast',
-            });
-        }
 
         if (error) {
             console.error('[DEBUG] Failed to update call result:', error.message);
@@ -1666,7 +1640,6 @@ export class RemoteChannel {
                     'failed',
                     null,
                     `Result could not be stored (${error.message})`,
-                    originInstance,
                 );
             }
         } else {

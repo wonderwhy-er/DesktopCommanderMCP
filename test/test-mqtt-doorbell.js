@@ -274,7 +274,7 @@ try {
         ['mqtt-failure', 'failed', null, 'bad\u0000message'],
     ]) {
         f.add(id);
-        await f.channel.updateCallResult(id, status, result, error, 'backend');
+        await f.channel.updateCallResult(id, status, result, error);
         const expected = status === 'completed'
             ? { status, result: { content: [{ type: 'text', text: 'ab' }] } }
             : { status, error_message: 'badmessage' };

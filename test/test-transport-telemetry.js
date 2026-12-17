@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import https from 'node:https';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
+import { MCPDevice } from '../dist/remote-device/device.js';
 import { RemoteChannel } from '../dist/remote-device/remote-channel.js';
 import { rolloutManager } from '../dist/remote-device/rollouts.js';
 import { makeChannel } from './helpers/remote-calls-table.js';
@@ -164,11 +165,7 @@ try {
     const writes = [];
     channel.client = { from: () => ({ update: ({ status }, options) => ({ eq: async (_, id) => {
         assert.equal(options?.count, 'exact');
-        writes.push({ id, status, time: Date.now() });
-        if (id === 'broadcast') {
-            channel.deviceId = 'new-device';
-            channel._user = { id: 'new-user' };
-        }
+        writes.push([id, status]);
         if (id === 'write-error' || (id === 'fallback' && status === 'completed')) {
             return { error: { message: 'private error text' }, count: null };
         }
@@ -176,42 +173,38 @@ try {
         if (id === 'unconfirmed') return { error: null, count: null };
         return { error: null, count: 1 };
     } }) }) };
-    rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: true });
-    await channel.updateCallResult('mqtt', 'completed', {}, null, 'backend');
     rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: false });
-    await channel.updateCallResult('no-origin', 'completed', {});
-    await channel.updateCallResult('nonterminal', 'executing', null, null, 'backend');
-    await channel.updateCallResult('write-error', 'failed', null, 'fixture error', 'backend');
-    await channel.updateCallResult('missing', 'completed', {}, null, 'backend');
-    await channel.updateCallResult('unconfirmed', 'completed', {}, null, 'backend');
-    await channel.updateCallResult('fallback', 'completed', {}, null, 'backend');
-    await channel.updateCallResult('failed-result', 'failed', null, 'private error text', 'backend');
-    await channel.updateCallResult('tool-error', 'completed', { isError: true }, null, 'backend');
-    await channel.updateCallResult('broadcast', 'completed', {}, null, 'backend');
-    const expected = [
-        ['broadcast', 'result_saved'],
-        ['failed-result', 'failure_saved'],
-        ['fallback', 'failure_saved'],
-        ['fallback', 'write_failed'],
-        ['missing', 'no_matching_row'],
-        ['tool-error', 'tool_error_saved'],
-        ['unconfirmed', 'write_unconfirmed'],
-        ['write-error', 'write_failed'],
-    ];
-    const publications = () => sent.flatMap(body => body.events).filter(event => event.name === 'publish_from_device');
-    await waitUntil(() => publications().length >= expected.length, 3000, 'Broadcast result telemetry');
-    assert.deepEqual(publications().map(({ params }) => [params.call_id, params.outcome]).sort(), expected);
-    assert.deepEqual(writes.filter(write => write.id === 'fallback').map(write => write.status), ['completed', 'failed']);
-    for (const event of publications()) {
-        assert.equal(event.params.transport, 'broadcast');
-        assert.equal(event.params.operation, 'result_write');
-        const attempts = writes.filter(write => write.id === event.params.call_id);
-        const write = event.params.outcome === 'failure_saved' ? attempts.at(-1) : attempts[0];
-        assert.ok(Date.parse(event.params.timestamp_utc) <= write.time);
-        assert.equal(event.params.device_id, 'device-1');
-        assert.equal(sent.find(body => body.events[0] === event).user_id, 'user-1');
-        assert.doesNotMatch(JSON.stringify(event), /private error text/);
-    }
+    const device = new MCPDevice();
+    device.deviceId = channel.deviceId;
+    device.remoteChannel = channel;
+    await device.handleNewToolCall({
+        claimed: true,
+        new: { id: 'broadcast', device_id: channel.deviceId, tool_name: 'ping', tool_args: {},
+            metadata: { transport: 'broadcast_v1', origin_instance: 'backend' } },
+    });
+    await channel.updateCallResult('tool-error', 'completed', { isError: true });
+    await channel.updateCallResult('failed-result', 'failed', null, 'private error text');
+    await channel.updateCallResult('write-error', 'failed', null, 'fixture error');
+    await channel.updateCallResult('missing', 'completed', {});
+    await channel.updateCallResult('unconfirmed', 'completed', {});
+    await channel.updateCallResult('fallback', 'completed', {});
+    assert.deepEqual(writes, [
+        ['broadcast', 'completed'],
+        ['tool-error', 'completed'],
+        ['failed-result', 'failed'],
+        ['write-error', 'failed'],
+        ['missing', 'completed'],
+        ['unconfirmed', 'completed'],
+        ['fallback', 'completed'],
+        ['fallback', 'failed'],
+    ]);
+
+    // Wait for a later receipt because transport events are sent asynchronously.
+    received('after-writes');
+    await waitUntil(() => sent.some(body => body.events[0].params.call_id === 'after-writes'), 3000, 'receipt after result writes');
+    const events = sent.flatMap(body => body.events);
+    assert.ok(events.some(event => event.name === 'tool_call_completed' && event.params.call_id === 'broadcast'));
+    assert.ok(!events.some(event => event.name === 'publish_from_device'));
 } finally {
     rolloutManager.update({});
     https.request = originalRequest;
