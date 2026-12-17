@@ -1,6 +1,7 @@
 /**
  * Welcome login test: a failed group write must not stop the client
- * connecting, and a staging sign-in URL override keeps its own query.
+ * connecting, a machine that cannot show a page is not assigned, and a
+ * staging sign-in URL override keeps its own query.
  *
  * Runs in-process against dist/ with a temporary HOME and a stand-in browser
  * opener that records the URL instead of opening it.
@@ -68,7 +69,7 @@ async function runTests() {
     const { configManager } = await import('../dist/config-manager.js');
     const { featureFlagManager } = await import('../dist/utils/feature-flags.js');
     const { handleWelcomePageOnboarding } = await import('../dist/utils/welcome-onboarding.js');
-    const { openWelcomeLoginPage } = await import('../dist/utils/open-browser.js');
+    const { canOpenBrowser, openWelcomeLoginPage, welcomeLoginValue } = await import('../dist/utils/open-browser.js');
     await featureFlagManager.initialize();
 
     // The group write fails (disk full, lock): the welcome page opens instead.
@@ -87,13 +88,69 @@ async function runTests() {
     assert.equal(await configManager.getValue('abTest_WelcomeLogin'), undefined);
     console.log('✓ A failed group write opens the welcome page and initialize goes on');
 
+    // A new install about to open its page, on Linux: the stand-in xdg-open is on PATH.
+    const platform = os.platform;
+    const { DISPLAY, WAYLAND_DISPLAY, PATH } = process.env;
+    os.platform = () => 'linux';
+    const newInstall = async () => {
+      await configManager.setValue('pendingWelcomeOnboarding', true);
+      await configManager.setValue('sawOnboardingPage', false);
+      await handleWelcomePageOnboarding('claude-code');
+    };
+    try {
+      // No display (cloud and CI sessions): not assigned, the welcome page is tried as before.
+      delete process.env.DISPLAY;
+      delete process.env.WAYLAND_DISPLAY;
+      assert.equal(canOpenBrowser(), false);
+      await newInstall();
+      assert.equal(await configManager.getValue('abTest_WelcomeLogin'), undefined);
+      assert.equal(opened().at(-1), 'https://desktopcommander.app/welcome/?utm_source=claude-code');
+      console.log('✓ A machine with no display is not assigned');
+
+      // A display but no xdg-open: not assigned either.
+      process.env.DISPLAY = ':0';
+      process.env.PATH = configDir;
+      assert.equal(canOpenBrowser(), false);
+      process.env.PATH = PATH;
+      console.log('✓ A machine with no xdg-open cannot show a page');
+
+      // A display and xdg-open: assigned, and the test group gets the sign-in page.
+      assert.equal(canOpenBrowser(), true);
+      await newInstall();
+      assert.equal(await configManager.getValue('abTest_WelcomeLogin'), 'welcomeLoginFirst');
+      assert.match(opened().at(-1), /^https:\/\/auth\.desktopcommander\.app\/\?local_login=claude-code\.[0-9a-f]{12}$/);
+      console.log('✓ A machine that can show a page is assigned, and its sign-in link carries a one-time code');
+
+      for (const name of ['darwin', 'win32']) {
+        os.platform = () => name;
+        delete process.env.DISPLAY;
+        assert.equal(canOpenBrowser(), true, name);
+      }
+      console.log('✓ macOS and Windows can always show a page');
+    } finally {
+      os.platform = platform;
+      process.env.PATH = PATH;
+      for (const [key, value] of Object.entries({ DISPLAY, WAYLAND_DISPLAY })) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+
     // A staging override with its own query keeps it and adds local_login.
     process.env.DC_LOCAL_LOGIN_URL = 'http://127.0.0.1:3047/login?env=stg';
-    await openWelcomeLoginPage('claude-code');
+    await openWelcomeLoginPage('claude-code', '0123456789ab');
     const url = new URL(opened().at(-1));
     assert.equal(url.searchParams.get('env'), 'stg');
-    assert.equal(url.searchParams.get('local_login'), 'claude-code');
+    assert.equal(url.searchParams.get('local_login'), 'claude-code.0123456789ab');
     console.log('✓ A sign-in URL override keeps its own query');
+
+    // The sign-in page passes on a plain name of up to 64 characters only.
+    assert.equal(welcomeLoginValue(undefined, '0123456789ab'), 'unknown.0123456789ab');
+    assert.equal(welcomeLoginValue('Cherry Studio', '0123456789ab'), 'Cherry Studio.0123456789ab');
+    const plugin = welcomeLoginValue('local-agent-mode-plugin:8d52a3a6-3a2d-4a54-8d1d-e08585a97642:desktop-commander', '0123456789ab');
+    assert.match(plugin, /^[a-zA-Z0-9._ -]{1,64}$/);
+    assert.equal(plugin, 'local-agent-mode-plugin-8d52a3a6-3a2d-4a54-8d1d-e08.0123456789ab');
+    console.log('✓ The value sent to the sign-in page is always a plain name that ends with the code');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

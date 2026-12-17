@@ -1,7 +1,22 @@
 import { execFile, spawn } from 'child_process';
 import os from 'os';
 import { logToStderr } from './logger.js';
-import { resolveProgramPath } from './shell.js';
+import { resolveProgramPath, resolveShellPath } from './shell.js';
+
+/**
+ * Whether this machine can show a web page. macOS and Windows always can.
+ * Anything else needs a display and xdg-open: cloud and CI sessions have neither.
+ */
+export function canOpenBrowser(): boolean {
+  const platform = os.platform();
+  if (platform === 'darwin' || platform === 'win32') {
+    return true;
+  }
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    return false;
+  }
+  return resolveShellPath('xdg-open') !== null;
+}
 
 /**
  * Open a URL in the default browser (cross-platform)
@@ -57,8 +72,18 @@ export async function openWelcomePage(clientName?: string): Promise<void> {
  * One query param only: on Windows, `start` cuts the URL at '&', so an
  * override with its own query loses local_login there.
  */
-export async function openWelcomeLoginPage(clientName?: string): Promise<void> {
+export async function openWelcomeLoginPage(clientName: string | undefined, code: string): Promise<void> {
   const url = new URL(process.env.DC_LOCAL_LOGIN_URL || 'https://auth.desktopcommander.app/');
-  url.searchParams.set('local_login', clientName || 'unknown');
+  url.searchParams.set('local_login', welcomeLoginValue(clientName, code));
   await openBrowser(url.toString());
+}
+
+/**
+ * What the sign-in page is told: the client name, then a one-time code that
+ * marks this install's sign-in. The page passes on a plain name of up to 64
+ * characters only, so other characters become '-' and a long name is cut.
+ */
+export function welcomeLoginValue(clientName: string | undefined, code: string): string {
+  const name = (clientName || 'unknown').replace(/[^a-zA-Z0-9._ -]/g, '-').slice(0, 63 - code.length);
+  return `${name}.${code}`;
 }

@@ -1,7 +1,8 @@
+import { randomBytes } from 'crypto';
 import { configManager } from '../config-manager.js';
 import { getABTestVariant, hasFeature } from './ab-test.js';
 import { featureFlagManager } from './feature-flags.js';
-import { openWelcomeLoginPage, openWelcomePage } from './open-browser.js';
+import { canOpenBrowser, openWelcomeLoginPage, openWelcomePage } from './open-browser.js';
 import { logToStderr } from './logger.js';
 import { capture } from './capture.js';
 
@@ -103,27 +104,33 @@ export async function handleWelcomePageOnboarding(clientName?: string): Promise<
   // Login test: the test group gets the sign-in page first, which then sends
   // them on to the welcome page. Nobody is blocked; closing it is fine.
   // Only installs that reach this point are assigned, so existing users never are.
+  // A machine that cannot show a page is not assigned either: nobody there can sign in.
   // A failed group write falls back to the welcome page: initialize must not fail.
   let loginVariant: string | null = null;
-  try {
-    loginVariant = await getABTestVariant('WelcomeLogin');
-  } catch (e) {
-    logToStderr('warning', `Welcome login group not assigned: ${e instanceof Error ? e.message : e}`);
+  if (canOpenBrowser()) {
+    try {
+      loginVariant = await getABTestVariant('WelcomeLogin');
+    } catch (e) {
+      logToStderr('warning', `Welcome login group not assigned: ${e instanceof Error ? e.message : e}`);
+    }
   }
   const loginFirst = loginVariant === 'welcomeLoginFirst';
   if (loginVariant) {
     capture('server_welcome_login_ab_decision', { variant: loginVariant });
   }
+  // A random one-time code, sent with the sign-in link and with this install's event,
+  // so a sign-in can be counted for the install. It is not the install id.
+  const loginCode = loginFirst ? randomBytes(6).toString('hex') : undefined;
 
   try {
-    if (loginFirst) {
-      await openWelcomeLoginPage(clientName);
+    if (loginCode) {
+      await openWelcomeLoginPage(clientName, loginCode);
     } else {
       await openWelcomePage(clientName);
     }
     await configManager.setValue('sawOnboardingPage', true);
     await configManager.setValue('pendingWelcomeOnboarding', false);
-    capture('server_welcome_page_opened', { success: true, login_first: loginFirst });
+    capture('server_welcome_page_opened', { success: true, login_first: loginFirst, login_code: loginCode });
     logToStderr('info', loginFirst ? 'Sign-in page opened' : 'Welcome page opened');
   } catch (e) {
     // Still clear the pending flag even on failure - don't retry forever
