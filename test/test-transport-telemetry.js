@@ -176,9 +176,9 @@ try {
         if (id === 'unconfirmed') return { error: null, count: null };
         return { error: null, count: 1 };
     } }) }) };
-    rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true });
+    rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: true });
     await channel.updateCallResult('mqtt', 'completed', {}, null, 'backend');
-    rolloutManager.update({ MQTT_TRANSPORT_ENABLED: false });
+    rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: false });
     await channel.updateCallResult('no-origin', 'completed', {});
     await channel.updateCallResult('nonterminal', 'executing', null, null, 'backend');
     await channel.updateCallResult('write-error', 'failed', null, 'fixture error', 'backend');

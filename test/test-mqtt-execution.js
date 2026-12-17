@@ -15,11 +15,11 @@ const { RemoteChannel } = await import('../dist/remote-device/remote-channel.js'
 const { rolloutManager } = await import('../dist/remote-device/rollouts.js');
 const { configManager } = await import('../dist/config-manager.js');
 
-const setMqttTransport = enabled => rolloutManager.update({ MQTT_TRANSPORT_ENABLED: enabled });
+const setMqttTransport = enabled => rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: enabled });
 afterEach(() => rolloutManager.update({}));
 
 const setFlags = (transport, execution) =>
-    rolloutManager.update({ MQTT_TRANSPORT_ENABLED: transport, MQTT_ON_DEVICE_EXECUTION_ENABLED: execution });
+    rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: transport, MQTT_V2_ON_DEVICE_EXECUTION_ENABLED: execution });
 
 test('execution off: an MQTT doorbell is only observed and Broadcast runs the call', async () => {
     setFlags(true, false);
@@ -28,6 +28,15 @@ test('execution off: an MQTT doorbell is only observed and Broadcast runs the ca
     assert.deepEqual(fixture.table.claimRequests, [], 'MQTT does not claim');
     await fixture.channel.onBroadcastDoorbell(doorbell('call-off'));
     assert.deepEqual(fixture.delivered, ['call-off']);
+});
+
+test('the legacy execution flag cannot switch MQTT V2 from observation to execution', async () => {
+    rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: true, MQTT_ON_DEVICE_EXECUTION_ENABLED: true });
+    const fixture = makeChannel(RemoteChannel, ['legacy-flag']);
+    await fixture.channel.onMqttDoorbell(doorbell('legacy-flag'));
+    assert.deepEqual(fixture.table.claimRequests, []);
+    await fixture.channel.onBroadcastDoorbell(doorbell('legacy-flag'));
+    assert.deepEqual(fixture.delivered, ['legacy-flag']);
 });
 
 test('execution on: a Broadcast doorbell is only observed and MQTT runs the call', async () => {

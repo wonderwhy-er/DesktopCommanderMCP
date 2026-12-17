@@ -1,8 +1,9 @@
 # MQTT command delivery
 
-`MQTT_TRANSPORT_ENABLED` enables MQTT on the device. When MQTT is ready, the
-device advertises `transport_mqtt_v1`. With `MQTT_ON_DEVICE_EXECUTION_ENABLED`
+`MQTT_V2_TRANSPORT_ENABLED` enables MQTT on the device. When MQTT is ready, the
+device advertises `transport_mqtt_v1`. With `MQTT_V2_ON_DEVICE_EXECUTION_ENABLED`
 also enabled, MQTT handles commands. Otherwise Broadcast handles them.
+Both V2 flags default to off. The device ignores the previous rollout keys.
 `received_from_backend` records `mqtt_command` or `broadcast_command` as the
 operation and `selected` or `observed` as the outcome.
 
@@ -60,7 +61,7 @@ A failed replacement enrollment keeps the new key for the next restart. An inter
 reset is resumed before enrollment on the next startup. Valid matching credentials are reused.
 Unreadable identity or certificate caches still require inspection. Session, lock and
 filesystem errors stop enrollment. Only one process may enroll a profile at a time.
-With `MQTT_TRANSPORT_ENABLED` on, the device attempts to connect immediately.
+With `MQTT_V2_TRANSPORT_ENABLED` on, the device attempts to connect immediately.
 If startup fails or an established connection drops, the device waits 10 seconds
 before each of the first 10 retries. If the tenth retry fails, it waits five
 minutes before each further retry. Each wait starts when the previous attempt

@@ -521,7 +521,7 @@ export class RemoteChannel {
         } finally {
             this.handlingSignedOut = false;
             if (!this.sessionLost && !this.shuttingDown && this.removeMqttRolloutListener) {
-                this.updateMqttTransport(rolloutManager.get('MQTT_TRANSPORT_ENABLED'));
+                this.updateMqttTransport(rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED'));
             }
         }
     }
@@ -652,8 +652,8 @@ export class RemoteChannel {
             // receive a single command. The caller decides what to do with it;
             // it is not fatal, the socket watchdog keeps retrying.
             this.removeMqttRolloutListener?.();
-            this.updateMqttTransport(rolloutManager.get('MQTT_TRANSPORT_ENABLED'));
-            this.removeMqttRolloutListener = rolloutManager.onChange('MQTT_TRANSPORT_ENABLED', enabled => this.updateMqttTransport(enabled));
+            this.updateMqttTransport(rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED'));
+            this.removeMqttRolloutListener = rolloutManager.onChange('MQTT_V2_TRANSPORT_ENABLED', enabled => this.updateMqttTransport(enabled));
             await this.createChannel();
 
         } else {
@@ -689,7 +689,7 @@ export class RemoteChannel {
     /** Schedule the next connection attempt after a startup failure or a disconnected receiver. */
     private scheduleMqttRestart(): void {
         if (this.mqttRestartTimer || this.shuttingDown || this.sessionLost || this.handlingSignedOut) return;
-        if (!rolloutManager.get('MQTT_TRANSPORT_ENABLED')) return;
+        if (!rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED')) return;
         const generation = this.authGeneration;
         this.mqttRestartFailures++;
         const delayMs = this.mqttRestartFailures <= MQTT_FAST_RETRY_LIMIT
@@ -700,13 +700,13 @@ export class RemoteChannel {
             this.mqttRestartTimer = null;
             // The user signed out or in during the wait: skip, the new sign-in starts MQTT itself.
             if (generation !== this.authGeneration) return;
-            void this.updateMqttTransport(rolloutManager.get('MQTT_TRANSPORT_ENABLED'));
+            void this.updateMqttTransport(rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED'));
         }, delayMs);
         this.mqttRestartTimer.unref();
     }
 
     private async startMqtt(): Promise<void> {
-        if (!rolloutManager.get('MQTT_TRANSPORT_ENABLED')) {
+        if (!rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED')) {
             console.debug('[DEBUG] MQTT transport DISABLED');
             return;
         }
@@ -724,7 +724,7 @@ export class RemoteChannel {
             console.debug('[DEBUG] starting MQTT');
             const mqttConfig = await this.prepareMqttConfig(assertSessionStillActive);
             assertSessionStillActive();
-            if (mqttConfig && rolloutManager.get('MQTT_TRANSPORT_ENABLED')) {
+            if (mqttConfig && rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED')) {
                 console.debug('[DEBUG] MQTT Is ready to start');
                 await this.startMqttTransport(mqttConfig);
             }
@@ -842,7 +842,7 @@ export class RemoteChannel {
 
     /** Transport and execution on: MQTT runs calls and Broadcast only observes. */
     private isMqttExecutionEnabled(): boolean {
-        return rolloutManager.get('MQTT_TRANSPORT_ENABLED') && rolloutManager.get('MQTT_ON_DEVICE_EXECUTION_ENABLED');
+        return rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED') && rolloutManager.get('MQTT_V2_ON_DEVICE_EXECUTION_ENABLED');
     }
 
     private async onMqttDoorbell(payload: MqttDoorbell): Promise<void> {
@@ -1633,7 +1633,7 @@ export class RemoteChannel {
             .eq('id', callId);
 
         const hasResultDoorbell = originInstance && (status === 'completed' || status === 'failed');
-        if (hasResultDoorbell && !rolloutManager.get('MQTT_TRANSPORT_ENABLED')) {
+        if (hasResultDoorbell && !rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED')) {
             // Cleanup can delete the call before this write. Only one updated row confirms a save.
             let outcome: TransportOutcome;
             if (error) outcome = 'write_failed';

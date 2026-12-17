@@ -14,9 +14,9 @@ for (const key of Object.keys(process.env)) if (key.startsWith('MQTT_')) delete 
 process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
 const { RemoteChannel } = await import('../dist/remote-device/remote-channel.js');
 const { rolloutManager } = await import('../dist/remote-device/rollouts.js');
-rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true });
+rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: true });
 /** Transport on; execution on means MQTT runs calls and Broadcast only observes. */
-const setExecution = on => rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true, MQTT_ON_DEVICE_EXECUTION_ENABLED: on });
+const setExecution = on => rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: true, MQTT_V2_ON_DEVICE_EXECUTION_ENABLED: on });
 const { MCPDevice } = await import('../dist/remote-device/device.js');
 const { MqttTransport, createMqttConfig, mqttDoorbellTopic } = await import('../dist/remote-device/mqtt/mqtt-transport.js');
 const { configManager } = await import('../dist/config-manager.js');

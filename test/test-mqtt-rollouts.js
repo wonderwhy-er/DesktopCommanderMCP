@@ -7,8 +7,8 @@ process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
 const { RemoteChannel } = await import('../dist/remote-device/remote-channel.js');
 const { rolloutManager } = await import('../dist/remote-device/rollouts.js');
 const { VERSION } = await import('../dist/version.js');
-const enabled = { MQTT_TRANSPORT_ENABLED: true };
-const disabled = { MQTT_TRANSPORT_ENABLED: false };
+const enabled = { MQTT_V2_TRANSPORT_ENABLED: true };
+const disabled = { MQTT_V2_TRANSPORT_ENABLED: false };
 const settle = () => new Promise(setImmediate);
 
 function fixture(t) {
@@ -49,7 +49,7 @@ function fixture(t) {
         get enrollments() { return enrollments; }, get broadcasts() { return broadcasts; } };
 }
 
-for (const rollouts of [{}, disabled]) {
+for (const rollouts of [{}, disabled, { MQTT_TRANSPORT_ENABLED: true }]) {
     await test(`startup keeps MQTT off for ${JSON.stringify(rollouts)}`, async t => {
         rolloutManager.update(rollouts);
         const f = fixture(t);
