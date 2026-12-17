@@ -8,6 +8,7 @@ import os from 'os';
 import fs from 'fs/promises';
 import path from 'path';
 import { createClient } from '@supabase/supabase-js';
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import lockfile from 'proper-lockfile';
 import { captureRemote } from '../utils/capture.js';
 import { writeFileAtomic } from '../utils/atomic-write.js';
@@ -754,6 +755,7 @@ export class MCPDevice {
         this.rememberCallId(call_id);
 
         let result;
+        let operation: 'claim_call' | 'call_tool' = 'claim_call';
         try {
             // DB claim second — keeps the row state machine honest, gives
             // cross-restart/cross-process protection, and is observable. It may
@@ -766,6 +768,7 @@ export class MCPDevice {
                 return;
             }
 
+            operation = 'call_tool';
             // Handle 'ping' tool specially
             if (tool_name === 'ping') {
                 result = {
@@ -793,20 +796,21 @@ export class MCPDevice {
                 result = await this.desktop.callClientTool(tool_name, tool_args, metadata);
             }
         } catch (error: any) {
-            console.error(`❌ Tool call ${tool_name} failed:`, error.message);
-            observeTransport({ stage: 'tool_call_completed', outcome: 'failed', ...observation });
+            console.error(`❌ Tool call ${tool_name} failed:`, error?.message);
+            const timedOut = error?.code === ErrorCode.RequestTimeout || error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError';
+            observeTransport({ stage: 'tool_call_completed', operation, outcome: timedOut ? 'timeout' : 'exception', ...observation });
             await this.reportToolCallFailure(call_id, tool_name, error, metadata.origin_instance);
             return;
         }
 
         console.log(`✅ Tool call ${tool_name} completed:\r\n ${JSON.stringify(result)}`);
 
-        const outcome = result?.isError === true ? 'failed' : 'success';
-        observeTransport({ stage: 'tool_call_completed', outcome, ...observation });
+        const outcome = result?.isError === true ? 'tool_error' : 'success';
+        observeTransport({ stage: 'tool_call_completed', operation, outcome, ...observation });
         try {
             await this.remoteChannel.updateCallResult(call_id, 'completed', result, null, metadata.origin_instance);
         } catch (error: any) {
-            console.error(`❌ Tool call ${tool_name} failed:`, error.message);
+            console.error(`❌ Tool call ${tool_name} failed:`, error?.message);
             await this.reportToolCallFailure(call_id, tool_name, error, metadata.origin_instance);
         }
     }
@@ -818,7 +822,7 @@ export class MCPDevice {
         // and takes the device process down.
         try {
             await captureRemote('remote_device_tool_call_failed', { error, tool_name });
-            await this.remoteChannel.updateCallResult(call_id, 'failed', null, error.message, originInstance);
+            await this.remoteChannel.updateCallResult(call_id, 'failed', null, error?.message ?? 'Unknown error', originInstance);
         } catch (reportError: any) {
             console.error(`❌ Could not report failure for ${call_id}:`, reportError?.message);
         }

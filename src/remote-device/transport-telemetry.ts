@@ -4,6 +4,12 @@ import type { BroadcastDoorbell } from './remote-channel.js';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const PROCESS_ID = randomUUID();
+const OUTCOMES = [
+    'selected', 'observed', 'started',
+    'mqtt', 'broadcast', 'recovery',
+    'success', 'tool_error', 'exception', 'timeout',
+    'result_saved', 'tool_error_saved', 'failure_saved',
+] as const;
 
 type TransportObservation = {
     stage: string;
@@ -12,7 +18,7 @@ type TransportObservation = {
     deviceId: string | null | undefined;
     userId: string | undefined;
     transport?: 'broadcast' | 'mqtt';
-    outcome?: 'success' | 'failed';
+    outcome?: typeof OUTCOMES[number];
     timestampUtc?: string;
     toolName?: string;
     operation?: string;
@@ -40,7 +46,7 @@ export function observeTransport(input: TransportObservation) {
             device_id: deviceId,
             stage: input.stage,
             ...(input.transport === 'broadcast' || input.transport === 'mqtt' ? { transport: input.transport } : {}),
-            ...(input.outcome === 'success' || input.outcome === 'failed' ? { outcome: input.outcome } : {}),
+            ...(input.outcome && OUTCOMES.includes(input.outcome) ? { outcome: input.outcome } : {}),
             ...(input.stage === 'received_from_backend' && input.transport === 'broadcast' ? {
                 notification_id: `${callId}:broadcast:1`, attempt_number: 1,
             } : {}),

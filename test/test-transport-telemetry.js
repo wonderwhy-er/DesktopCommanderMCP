@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { RemoteChannel } from '../dist/remote-device/remote-channel.js';
 import { rolloutManager } from '../dist/remote-device/rollouts.js';
+import { makeChannel } from './helpers/remote-calls-table.js';
 import { waitUntil } from './helpers/wait.js';
 import { configManager } from '../dist/config-manager.js';
 import { observeTransport } from '../dist/remote-device/transport-telemetry.js';
@@ -61,6 +62,8 @@ assert.equal('notification_id' in mqtt, false);
 assert.equal('attempt_number' in mqtt, false);
 assert.equal('duration_ms' in end, false);
 assert.equal('outcome' in end, false);
+assert.equal('outcome' in observeTransport({ stage: 'tool_call_completed', callId: 'call-1', deviceId: 'device-1',
+    userId: 'user-1', outcome: 'untrusted error text' }), false);
 assert.equal('tool_name' in observeTransport({ stage: 'execution_start', callId: 'call-1', deviceId: 'device-1',
     userId: 'user-1', toolName: 'x'.repeat(129) }), false);
 assert.equal(observeTransport({ stage: 'operation_end', callId: 'bad id', deviceId: 'device-1', userId: 'user-1' }), null);
@@ -111,6 +114,8 @@ try {
     assert.equal(transportBodies.length, 1, 'only the targeted Broadcast receipt with a call ID is sent');
     const [transportBody] = transportBodies;
     assert.equal(transportBody.events[0].name, 'received_from_backend');
+    assert.equal(transportBody.events[0].params.operation, 'broadcast_command');
+    assert.equal(transportBody.events[0].params.outcome, 'selected');
     assert.equal(transportBody.user_id, 'user-1');
     assert.equal(transportBody.events[0].params.notification_id, 'call-wire:broadcast:1');
     assert.equal(transportBody.events[0].params.device_id, 'device-1');
@@ -129,6 +134,33 @@ try {
     assert.equal(ordinaryBody.events[0].params.custom_field, 'kept');
     assert.equal(typeof ordinaryBody.events[0].params.platform, 'string');
 
+    const recovery = makeChannel(RemoteChannel, ['lost-race', 'recovered', 'skipped']);
+    recovery.channel.localExecutorProbe = () => recovery.delivered.length === 0;
+    const attempts = () => sent.filter(body => body.telemetry_type === 'transport' &&
+        body.events[0].name === 'call_recovery_started').map(body => body.events[0].params);
+    const releaseClaim = recovery.table.holdClaims();
+    const scan = recovery.channel.recoverPendingCalls();
+    await waitUntil(() => attempts().length > 0, 3000, 'recovery event before the first claim finishes');
+    recovery.rows[0].status = 'executing'; // Another process claimed this call after the scan.
+    releaseClaim();
+    await scan;
+    await waitUntil(() => sent.some(body => body.events[0].params.claimed_by === 'recovery'), 3000, 'recovery claim');
+    assert.deepEqual(recovery.delivered, ['recovered']);
+    const claim = sent.find(body => body.events[0].params.claimed_by === 'recovery').events[0].params;
+    assert.equal(claim.call_id, 'recovered');
+    assert.equal(claim.operation, 'claim_call');
+    assert.equal(claim.outcome, 'recovery');
+    assert.deepEqual(attempts().map(event => event.call_id), ['lost-race', 'recovered']);
+    for (const event of attempts()) {
+        assert.equal(event.stage, 'call_recovery_started');
+        assert.equal(event.operation, 'recovery_scan');
+        assert.equal(event.outcome, 'started');
+        assert.equal(event.device_id, recovery.channel.deviceId);
+        assert.ok(Number.isFinite(Date.parse(event.timestamp_utc)));
+        assert.equal('transport' in event, false);
+        assert.equal('claimed_by' in event, false);
+    }
+
     const writes = [];
     channel.client = { from: () => ({ update: () => ({ eq: async (_, id) => {
         writes.push({ id, time: Date.now() });
@@ -144,13 +176,21 @@ try {
     await channel.updateCallResult('no-origin', 'completed', {});
     await channel.updateCallResult('nonterminal', 'executing', null, null, 'backend');
     await channel.updateCallResult('write-error', 'failed', null, 'fixture error', 'backend');
+    await channel.updateCallResult('failed-result', 'failed', null, 'private error text', 'backend');
+    await channel.updateCallResult('tool-error', 'completed', { isError: true }, null, 'backend');
     await channel.updateCallResult('broadcast', 'completed', {}, null, 'backend');
-    await waitUntil(() => sent.some(body => body.events[0].params.call_id === 'broadcast'), 3000, 'Broadcast result telemetry');
+    await waitUntil(() => sent.filter(body => body.events[0].name === 'publish_from_device').length === 3, 3000, 'Broadcast result telemetry');
     const publications = sent.flatMap(body => body.events).filter(event => event.name === 'publish_from_device');
-    assert.deepEqual(publications.map(({ params }) => [params.call_id, params.transport]), [['broadcast', 'broadcast']]);
-    assert.ok(Date.parse(publications[0].params.timestamp_utc) <= writes.find(write => write.id === 'broadcast').time);
-    assert.equal(publications[0].params.device_id, 'device-1');
-    assert.equal(sent.find(body => body.events[0] === publications[0]).user_id, 'user-1');
+    assert.deepEqual(publications.map(({ params }) => [params.call_id, params.outcome]).sort(),
+        [['broadcast', 'result_saved'], ['failed-result', 'failure_saved'], ['tool-error', 'tool_error_saved']]);
+    for (const event of publications) {
+        assert.equal(event.params.transport, 'broadcast');
+        assert.equal(event.params.operation, 'result_write');
+        assert.ok(Date.parse(event.params.timestamp_utc) <= writes.find(write => write.id === event.params.call_id).time);
+        assert.equal(event.params.device_id, 'device-1');
+        assert.equal(sent.find(body => body.events[0] === event).user_id, 'user-1');
+        assert.doesNotMatch(JSON.stringify(event), /private error text/);
+    }
 } finally {
     rolloutManager.update({});
     https.request = originalRequest;

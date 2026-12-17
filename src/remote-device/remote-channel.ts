@@ -846,10 +846,21 @@ export class RemoteChannel {
     }
 
     private async onMqttDoorbell(payload: MqttDoorbell): Promise<void> {
-        if (this.shuttingDown || this.sessionLost || this.handlingSignedOut) {
-            return;
-        }
-        if (!this.isMqttExecutionEnabled()) {
+        const stopping = this.shuttingDown || this.sessionLost || this.handlingSignedOut;
+        const selected = !stopping && this.isMqttExecutionEnabled();
+        // MqttTransport validated both IDs against this subscription before calling us.
+        observeTransport({
+            stage: 'received_from_backend',
+            operation: 'mqtt_command',
+            outcome: selected ? 'selected' : 'observed',
+            callId: payload.call_id,
+            deviceId: payload.device_id,
+            userId: payload.user_id,
+            transport: 'mqtt',
+        });
+        console.debug('[MQTT] Observed doorbell notification');
+        if (stopping) return;
+        if (!selected) {
             console.debug(`[MQTT] Doorbell for call ${payload.call_id} observed only; execution is off`);
             return;
         }
@@ -869,15 +880,18 @@ export class RemoteChannel {
         if (!this.deviceId || payload?.device_id !== this.deviceId) {
             return;
         }
+        const selected = !this.isMqttExecutionEnabled();
         observeTransport({
             stage: 'received_from_backend',
+            operation: 'broadcast_command',
+            outcome: selected ? 'selected' : 'observed',
             callId: payload?.call_id,
             payload,
             deviceId: this.deviceId,
             userId: this.user?.id,
             transport: 'broadcast',
         });
-        if (this.isMqttExecutionEnabled()) {
+        if (!selected) {
             console.debug(`[DEBUG] Broadcast doorbell for call ${payload?.call_id} observed only; MQTT runs calls`);
             return;
         }
@@ -1162,6 +1176,14 @@ export class RemoteChannel {
             if (!this.canRunCalls()) {
                 break;
             }
+            observeTransport({
+                stage: 'call_recovery_started',
+                operation: 'recovery_scan',
+                outcome: 'started',
+                callId: row.id,
+                deviceId: row.device_id,
+                userId: this.user?.id,
+            });
             await this.onDoorbell({
                 call_id: row.id,
                 device_id: row.device_id,
@@ -1241,8 +1263,16 @@ export class RemoteChannel {
 
         if (generation !== this.authGeneration || this.shuttingDown || this.sessionLost || this.handlingSignedOut) return;
         if (row) {
-            // Who ran the call: MQTT, Broadcast, or the scan for waiting calls.
-            observeTransport({ stage: 'call_claimed', callId, deviceId: this.deviceId, userId: this.user?.id, claimedBy: source });
+            // Only a returned row confirms which route claimed the call.
+            observeTransport({
+                stage: 'call_claimed',
+                operation: 'claim_call',
+                outcome: source,
+                claimedBy: source,
+                callId,
+                deviceId: this.deviceId,
+                userId: this.user?.id,
+            });
             // The server writes the user's rollouts into every call row; a row
             // without them (an older server) keeps what the device has.
             rolloutManager.update(row.metadata?.rollouts);
@@ -1623,7 +1653,13 @@ export class RemoteChannel {
             const mqttEnabled = rolloutManager.get('MQTT_TRANSPORT_ENABLED');
             console.debug('[DEBUG] Call result updated successfully:', callId);
             if (hasResultDoorbell && !mqttEnabled) {
-                observeTransport({ ...broadcastObservation, stage: 'publish_from_device', transport: 'broadcast' });
+                observeTransport({
+                    ...broadcastObservation,
+                    stage: 'publish_from_device',
+                    operation: 'result_write',
+                    outcome: status === 'failed' ? 'failure_saved' : result?.isError === true ? 'tool_error_saved' : 'result_saved',
+                    transport: 'broadcast',
+                });
             }
         }
     }

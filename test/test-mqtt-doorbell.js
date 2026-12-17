@@ -187,6 +187,9 @@ try {
         const receipts = events.filter(event => event.params.call_id === id && event.name === 'received_from_backend');
         for (const event of receipts) {
             assert.equal(event.params.transport, 'mqtt');
+            assert.equal(event.params.operation, 'mqtt_command');
+            assert.equal(event.params.outcome, execution ? 'selected' : 'observed');
+            assert.equal(event.params.device_id, 'device');
             assert.equal('IS_MQTT_EXECUTION_ENABLED' in event.params, false);
             assert.ok(Number.isFinite(Date.parse(event.params.timestamp_utc)));
         }
@@ -198,10 +201,17 @@ try {
         await f.channel.onBroadcastDoorbell(payload);
         await until(() => events.some(event => event.params.call_id === id &&
             event.name === 'received_from_backend' && event.params.transport === 'broadcast'));
+        const broadcast = events.find(event => event.params.call_id === id &&
+            event.name === 'received_from_backend' && event.params.transport === 'broadcast');
+        assert.equal(broadcast.params.operation, 'broadcast_command');
+        assert.equal(broadcast.params.outcome, execution ? 'observed' : 'selected');
         await until(() => f.rows.get(id).status === 'completed');
         assert.deepEqual(f.rows.get(id).result, { content: [] });
         assert.equal(f.executed.length, executionsBefore + 1, 'the call runs once');
         assert.deepEqual(claims(id), [execution ? 'mqtt' : 'broadcast']);
+        const claim = events.find(event => event.name === 'call_claimed' && event.params.call_id === id);
+        assert.equal(claim.params.operation, 'claim_call');
+        assert.equal(claim.params.outcome, claim.params.claimed_by);
     }
 
     setExecution(true);
@@ -283,6 +293,7 @@ try {
     await until(() => f.rows.get('while-mqtt-disconnected').status === 'completed');
     await until(() => claims('while-mqtt-disconnected').length === 1);
     assert.deepEqual(claims('while-mqtt-disconnected'), ['broadcast']);
+    assert.ok(!events.some(event => event.params.call_id === 'malformed'), 'malformed messages produced no receipts');
     f.add('missed-while-disconnected');
     // Allow the specified 10-second retry delay plus time for the local TLS handshake.
     await until(() => f.channel.mqttReady, 15_000);
