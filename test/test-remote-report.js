@@ -624,6 +624,15 @@ async function runTests() {
             assert(fs.readFileSync(deviceJson).equals(deviceJsonBefore), 'device.json unchanged');
             assert.strictEqual(fs.statSync(deviceJson).mtimeMs, deviceJsonMtimeBefore, 'device.json not rewritten');
         });
+        await test('a report uses the backend probe without opening a direct connection', async () => {
+            standIn.deviceBackendApi = true;
+            const start = standIn.requests.length;
+            const report = await runReport(env, ['--no-upload']);
+            assert.equal(report.code, 0, report.output);
+            assert.match(zipFile(report, 'report.txt'), /Supabase from backend: .*heartbeat answered/);
+            const network = standIn.requests.slice(start).filter(r => r.url !== '/api/mcp-info');
+            assert.deepStrictEqual(network.map(r => r.url), ['/device/diagnostics']);
+        });
     } finally {
         await standIn.close();
     }

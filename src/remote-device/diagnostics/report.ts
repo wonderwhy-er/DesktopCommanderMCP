@@ -253,13 +253,13 @@ async function checkMcpInfo(serverUrl: string) {
     const ms: number[] = [];
     const statuses: number[] = [];
     const offsets: number[] = [];
-    let info: { supabaseUrl?: string; supabasePublishableKey?: string; diagnosticsUrl?: unknown } | null = null;
+    let info: { deviceBackendApi?: boolean; supabaseUrl?: string; supabasePublishableKey?: string; diagnosticsUrl?: unknown } | null = null;
     let error: string | undefined;
     for (let round = 0; round < MCP_INFO_ROUNDS; round++) {
         const sentAt = Date.now();
         const startedAt = process.hrtime.bigint();
         try {
-            const response = await fetch(`${serverUrl}/api/mcp-info`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+            const response = await fetch(`${serverUrl}/api/mcp-info`, { redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
             const body = await response.text();
             ms.push(elapsed(startedAt));
             statuses.push(response.status);
@@ -587,7 +587,21 @@ export async function collectReport(): Promise<{ report: DiagnosticsReport; logP
     let supabase: DiagnosticsReport['network']['supabase'];
     const supabaseUrl = mcpInfo.info?.supabaseUrl?.replace(/\/+$/, '');
     const key = mcpInfo.info?.supabasePublishableKey;
-    if (supabaseUrl && key) {
+    // A report works without signing in. Use the backend probe whenever
+    // supported, since this process cannot know the user's rollout.
+    if (mcpInfo.info?.deviceBackendApi === true) {
+        try {
+            const response = await fetch(`${serverUrl}/device/diagnostics`, {
+                redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const { rest, realtime } = await response.json();
+            if (!rest || typeof realtime?.heartbeat !== 'boolean') throw new Error('Invalid diagnostics response');
+            supabase = { host: 'Supabase from backend', rest, realtime };
+        } catch (error) {
+            supabase = { error: `backend probe failed: ${errorText(error)}` };
+        }
+    } else if (supabaseUrl && key) {
         // Shown as "Supabase": the project's address isn't needed to read the report
         const timing = await timeHost(new URL(supabaseUrl), 'Supabase');
         const rest = await checkRest(supabaseUrl, key);
@@ -722,7 +736,7 @@ export function formatReport(report: DiagnosticsReport): string {
         const realtime = rt.openedMs === undefined
             ? `realtime websocket not opened (${rt.error})`
             : `realtime websocket opened in ${rt.openedMs} ms, ${rt.heartbeat ? 'heartbeat answered' : `heartbeat ${rt.error}`}`;
-        lines.push(`${indent}Supabase: ${[hostLine(supabase), restText(supabase.rest), realtime].filter(Boolean).join(' · ')}`);
+        lines.push(`${indent}${supabase.host}: ${[hostLine(supabase), restText(supabase.rest), realtime].filter(Boolean).join(' · ')}`);
     } else {
         lines.push(`${indent}Supabase: ${supabase.error}`);
     }

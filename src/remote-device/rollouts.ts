@@ -5,6 +5,8 @@ const REQUEST_TIMEOUT_MS = 3000;
 /** How often a running device asks again, as often as feature flags are refreshed */
 const REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 
+export const DEVICE_BACKEND_FLAG = 'BACKEND_DEVICE_API_ENABLED';
+
 type Rollouts = Record<string, boolean>;
 
 /**
@@ -14,7 +16,7 @@ type Rollouts = Record<string, boolean>;
  * every 30 minutes:
  *
  * - a start answer that fails (a refused token, a server error, a broken
- *   answer, no answer within 3 s) leaves every rollout off
+ *   answer, no answer within 3 s) leaves rollouts off except for backend session recovery
  * - a call row without rollouts (an older server) keeps what the device has
  * - a 30-minute answer that fails keeps what the device has
  * - a 30-minute answer that arrives after a call row it was waiting behind is
@@ -37,12 +39,16 @@ class RolloutManager {
     /**
      * GET {serverUrl}/device/rollouts with the session's access token, which
      * getToken() is asked for on every request (null: no session, no request).
-     * A failed answer leaves every rollout off.
+     * A failed pre-auth request keeps session recovery on the backend.
      */
-    async load(serverUrl: string, getToken: () => Promise<string | null>): Promise<void> {
+    async load(serverUrl: string, getToken: () => Promise<string | null>, initialToken?: string): Promise<boolean> {
         this.serverUrl = serverUrl;
         this.getToken = getToken;
-        this.replace((await this.request()) ?? {});
+        // Before session restore an expired token cannot read its flag. On servers
+        // with the device API, stay on the backend until an authenticated answer.
+        const flags = await this.request(initialToken);
+        this.replace(flags ?? (initialToken !== undefined ? { [DEVICE_BACKEND_FLAG]: true } : {}));
+        return !!flags;
     }
 
     /** A call row's rollouts (metadata.rollouts); a row without them keeps what the device has */
@@ -50,6 +56,18 @@ class RolloutManager {
         if (!isRolloutMap(rollouts)) return;
         this.callRowUpdates++;
         this.replace(rollouts);
+    }
+
+    /** A recovered call can predate the rollout. Confirm a downgrade against
+     * the authenticated endpoint before allowing any direct connection. */
+    updateFromCall(rollouts: unknown): void {
+        if (!isRolloutMap(rollouts)) return;
+        if (this.get(DEVICE_BACKEND_FLAG) && !rollouts[DEVICE_BACKEND_FLAG]) {
+            this.callRowUpdates++;
+            void this.refresh();
+            return;
+        }
+        this.update(rollouts);
     }
 
     /** Asks again every 30 minutes, after load(); a failed answer keeps what the device has */
@@ -89,19 +107,21 @@ class RolloutManager {
     }
 
     /** The server's answer, or undefined when it failed or took longer than 3 s */
-    private request(): Promise<Rollouts | undefined> {
-        return withTimeout<Rollouts | undefined>(this.fetchRollouts(), REQUEST_TIMEOUT_MS, 'Rollouts fetch', undefined);
+    private request(initialToken?: string): Promise<Rollouts | undefined> {
+        return withTimeout<Rollouts | undefined>(this.fetchRollouts(initialToken), REQUEST_TIMEOUT_MS, 'Rollouts fetch', undefined);
     }
 
-    private async fetchRollouts(): Promise<Rollouts> {
-        const token = await this.getToken();
+    private async fetchRollouts(initialToken?: string): Promise<Rollouts> {
+        const token = initialToken ?? await this.getToken();
         if (!token) throw new Error('No session token');
         const response = await fetch(`${this.serverUrl}/device/rollouts`, {
             headers: { Authorization: `Bearer ${token}` },
             redirect: 'error',
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const { rollouts } = await response.json();
+        const { rollouts, rolloutsReady } = await response.json();
+        if (rolloutsReady === false) throw new Error('The server is still loading rollouts');
         if (!isRolloutMap(rollouts)) throw new Error('No rollouts in the answer');
         return rollouts;
     }

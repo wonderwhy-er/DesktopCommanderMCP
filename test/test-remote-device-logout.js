@@ -91,6 +91,16 @@ async function runTests() {
     }
   }
 
+  await test('expired logout rotates through the backend without a direct Supabase request', async ({ standIn, env, home }) => {
+    standIn.deviceBackendApi = true;
+    writeDeviceConfig(home, withBackend(standIn, { deviceId: standIn.deviceId, session: standIn.login({ accessExpiresInSec: -60 }) }));
+    const logout = await runLogout(env);
+    assert.equal(logout.code, 0, tail(logout.output));
+    assert.deepStrictEqual(standIn.requests.map(request => new URL(request.url, standIn.url).pathname),
+      ['/device/revoke', '/api/mcp-info', '/device/auth/v1/token', '/device/revoke']);
+    assert.ok(!fs.existsSync(deviceConfigPath(home)));
+  });
+
   await test('a logout while the device starts sticks: its first save does not write device.json back', async ({ standIn, env, home, start }) => {
     writeDeviceConfig(home, withBackend(standIn, { deviceId: standIn.deviceId, session: standIn.login() }));
     const hold = standIn.holdDeviceLookups();

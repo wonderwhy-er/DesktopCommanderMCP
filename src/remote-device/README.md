@@ -69,6 +69,35 @@ AI client → Desktop Commander Remote MCP → Remote Device → local Desktop C
 
 The Remote MCP service forwards tool calls to the connected device. The local Desktop Commander MCP server executes them and returns the result through the same connection.
 
+## Device API rollout
+
+Deploy [Remote MCP #198](https://github.com/desktop-commander/remote-dc-mcp/pull/198)
+before enabling `BACKEND_DEVICE_API_ENABLED` in the existing user rollouts.
+The setting replaces the earlier claim-only experiment.
+
+| Setting | Connection |
+| --- | --- |
+| Missing or 0% | Direct Supabase access |
+| 1–99% | Remote MCP for the selected users |
+| 100% | Remote MCP for all users |
+
+Profile overrides take precedence. In backend mode, Remote MCP handles session
+checks and refresh, registration, status, capabilities, pending calls, claims,
+recovery, results and the shutdown write. The private WebSocket carries
+Broadcast and Presence through Remote MCP. Backend errors never select a direct
+retry. MQTT command delivery and telemetry destinations are unchanged.
+
+The device checks its rollout at startup, on returned calls and every 30 minutes.
+A route change reconnects the socket. An old call cannot restore direct access
+without confirmation from the server. Set the percentage to 0 and remove any
+enabled overrides to roll back. Wait for running devices to refresh before
+removing server support.
+
+When `/api/mcp-info` advertises `deviceBackendApi`, an expired session refreshes
+through Remote MCP before the user setting is known. The same applies to
+`remote --logout`. The signed-out `remote --report` check measures the path
+from Remote MCP to Supabase. Older servers keep the direct checks.
+
 ## Session persistence
 
 Session persistence is enabled by default. `MCP_SERVER_URL` must use HTTPS and

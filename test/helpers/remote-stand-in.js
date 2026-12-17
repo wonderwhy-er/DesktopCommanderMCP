@@ -105,6 +105,8 @@ export async function startRemoteStandIn({
     reportId: 'R7KQ2M4X',
     /** What /device/rollouts answers for the signed-in user: { name: on/off } */
     rollouts: {},
+    deviceBackendApi: false,
+    deviceUpdates: [],
     /** The mcp_remote_calls rows, as the server writes them */
     calls: [],
     /** Every upload to /diagnostics: { url, headers, body (a Buffer) } */
@@ -284,6 +286,7 @@ export async function startRemoteStandIn({
       return [200, {
         supabaseUrl: standIn.supabaseUrl ?? standIn.url,
         supabasePublishableKey: anonKey,
+        deviceBackendApi: standIn.deviceBackendApi,
         diagnosticsUrl: standIn.diagnosticsUrl,
       }];
     }
@@ -310,13 +313,46 @@ export async function startRemoteStandIn({
       session.revoked = true;
       return [200, { success: true, mqtt_revoked: true }];
     }
-    if (route === 'POST /auth/v1/token' && url.searchParams.get('grant_type') === 'refresh_token') {
+    if ((route === 'POST /auth/v1/token' || route === 'POST /device/auth/v1/token') && url.searchParams.get('grant_type') === 'refresh_token') {
       return refresh(JSON.parse(body || '{}').refresh_token);
     }
-    if (route === 'GET /auth/v1/user') {
+    if (route === 'GET /auth/v1/user' || route === 'GET /device/auth/v1/user') {
       return sessionOfBearer(request)
         ? [200, USER]
         : [403, { code: 'bad_jwt', message: 'invalid JWT: token is expired or its session has ended' }];
+    }
+    if (route === 'GET /device/diagnostics') {
+      return [200, { rest: { status: 200, ms: 1 }, realtime: { openedMs: 1, heartbeat: true, heartbeatMs: 2 } }];
+    }
+    const devicePath = `/device/${deviceId}`;
+    if (url.pathname === devicePath || url.pathname.startsWith(devicePath + '/')) {
+      if (!sessionOfBearer(request)) return [401, { error: 'invalid token' }];
+      const device = { id: deviceId, device_name: 'stand-in-host' };
+      if (url.pathname === devicePath) {
+        if (request.method === 'GET') return [200, { data: device, error: null }];
+        if (request.method === 'PATCH') {
+          standIn.deviceUpdates.push(JSON.parse(body));
+          return [200, { data: [device], error: null }];
+        }
+      }
+      if (route === `GET ${devicePath}/calls/pending`) {
+        standIn.onBackendPending?.();
+        standIn.onBackendPending = undefined;
+        const data = standIn.calls.filter(call => call.status === 'pending').map(({ id, device_id }) => ({ id, device_id }));
+        return [200, { data, error: null }];
+      }
+      const result = standIn.calls.find(call => route === `POST ${devicePath}/calls/${call.id}/result`);
+      if (result && result.status === 'executing') {
+        Object.assign(result, JSON.parse(body));
+        return [200, { data: null, error: null }];
+      }
+    }
+    const claim = url.pathname.match(/^\/device\/([^/]+)\/calls\/([^/]+)\/claim$/);
+    if (request.method === 'POST' && claim) {
+      if (!sessionOfBearer(request)) return [401, { error: 'invalid token' }];
+      const call = standIn.calls.find((row) => row.id === decodeURIComponent(claim[2]) && row.device_id === decodeURIComponent(claim[1]) && row.status === 'pending');
+      if (call) call.status = 'executing';
+      return [200, { data: call ? [{ ...call }] : [], error: null }];
     }
     if (url.pathname.startsWith('/rest/v1/')) {
       if (!sessionOfBearer(request)) {
@@ -380,7 +416,10 @@ export async function startRemoteStandIn({
   const sockets = realtime || channel ? new WebSocketServer({ noServer: true }) : null;
   server.on('upgrade', (request, socket, head) => {
     standIn.requests.push({ method: 'UPGRADE', url: request.url, apikey: request.headers.apikey });
-    if (!sockets || new URL(request.url, standIn.url).pathname !== '/realtime/v1/websocket') {
+    const path = new URL(request.url, standIn.url).pathname;
+    const validSocket = path === '/realtime/v1/websocket' ||
+      (path === '/device/realtime/v1/websocket' && sessionOfBearer(request));
+    if (!sockets || !validSocket) {
       // The http server stops listening for this socket's errors once it hands the socket here. Without
       // a listener, a device that resets the connection while the 503 is on its way stops the test process.
       socket.on('error', () => {});

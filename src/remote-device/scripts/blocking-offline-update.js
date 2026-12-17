@@ -4,7 +4,7 @@
  * Blocking script to update device status to offline
  * Runs synchronously during shutdown to ensure DB update completes
  *
- * Usage: node blocking-offline-update.js <deviceId> <supabaseUrl> <supabaseKey> <accessToken> [refreshToken]
+ * Usage: node blocking-offline-update.js <deviceId> <supabaseUrl> <supabaseKey> <accessToken> [refreshToken] [backend]
  * Without a refreshToken only a still-valid accessToken can be used.
  *
  * Ends through exitProcess(), never process.exit(): process.exit() right after
@@ -29,11 +29,11 @@ const { exitProcess, EXIT_GRACE_MS } = await import('../../utils/exit-process.js
     .catch(ifNotFound(() => import('../../utils/exit-process.ts')));
 
 // Parse command line arguments
-const [deviceId, supabaseUrl, supabaseKey, accessToken, refreshToken] = process.argv.slice(2);
+const [deviceId, supabaseUrl, supabaseKey, accessToken, refreshToken, backend] = process.argv.slice(2);
 
 if (!deviceId || !supabaseUrl || !supabaseKey || !accessToken) {
     console.error('❌ Missing required arguments');
-    console.error('Usage: node blocking-offline-update.js <deviceId> <supabaseUrl> <supabaseKey> <accessToken> [refreshToken]');
+    console.error('Usage: node blocking-offline-update.js <deviceId> <supabaseUrl> <supabaseKey> <accessToken> [refreshToken] [backend]');
     exitProcess(1);
 } else {
     await markDeviceOffline();
@@ -53,7 +53,7 @@ async function markDeviceOffline() {
     }, PARENT_TIMEOUT_MS - EXIT_GRACE_MS - performance.now());
 
     const auth = { persistSession: false, autoRefreshToken: false };
-    const fetchBeforeDeadline = (input, init) => fetch(input, { ...init, signal: deadline.signal });
+    const fetchBeforeDeadline = (input, init) => fetch(input, { ...init, redirect: 'error', signal: deadline.signal });
 
     // Let Postgres stamp last_seen at update time, rather than trusting the
     // device's potentially skewed wall clock. This records shutdown when the
@@ -62,13 +62,24 @@ async function markDeviceOffline() {
     // periodic bookkeeping write only runs on the slow capable cadence.
     // The token goes straight to PostgREST as a Bearer header: setSession()
     // would first spend a GoTrue round trip of the budget re-validating it.
-    const markOffline = (token) => createClient(supabaseUrl, supabaseKey, {
-        auth,
-        global: { headers: { Authorization: `Bearer ${token}` }, fetch: fetchBeforeDeadline }
-    })
-        .from('mcp_devices')
-        .update({ status: 'offline', last_seen: 'now' })
-        .eq('id', deviceId);
+    async function markOffline(token) {
+        if (backend) {
+            const response = await fetchBeforeDeadline(`${backend}/device/${encodeURIComponent(deviceId)}`, {
+                method: 'PATCH',
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: 'offline', last_seen: 'now' }),
+            });
+            await response.body?.cancel();
+            return { status: response.status, error: response.ok ? null : new Error(`HTTP ${response.status}`) };
+        }
+        return createClient(supabaseUrl, supabaseKey, {
+            auth,
+            global: { headers: { Authorization: `Bearer ${token}` }, fetch: fetchBeforeDeadline }
+        })
+            .from('mcp_devices')
+            .update({ status: 'offline', last_seen: 'now' })
+            .eq('id', deviceId);
+    }
 
     function tokenLooksLive(token) {
         try {
@@ -88,7 +99,7 @@ async function markDeviceOffline() {
             console.error('❌ Auth error: access token not usable and no refresh token');
             return undefined;
         }
-        const client = createClient(supabaseUrl, supabaseKey, { auth, global: { fetch: fetchBeforeDeadline } });
+        const client = createClient(backend ? `${backend}/device` : supabaseUrl, supabaseKey, { auth, global: { fetch: fetchBeforeDeadline } });
         const { data, error: authError } = await client.auth.refreshSession({ refresh_token: refreshToken });
 
         if (authError || !data.session) {

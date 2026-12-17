@@ -1,8 +1,10 @@
 import { createClient, SupabaseClient, Session, UserResponse, User, RealtimeChannel } from '@supabase/supabase-js';
 import { captureRemote } from '../utils/capture.js';
 import { observeTransport } from './transport-telemetry.js';
+import { captureFeature } from '../feature-telemetry/capture-feature.js';
 import { RealtimeHealthTelemetry } from './realtime-health-telemetry.js';
-import { rolloutManager } from './rollouts.js';
+import { DeviceApi, deviceSdkTransport, usesDeviceBackend } from './device-api.js';
+import { DEVICE_BACKEND_FLAG, rolloutManager } from './rollouts.js';
 import { VERSION } from '../version.js';
 import { MqttTransport, type MqttConfig, type MqttDoorbell } from './mqtt/mqtt-transport.js';
 import { enrollMqttDevice } from './mqtt/mqtt-enrollment.js';
@@ -61,14 +63,6 @@ export type BroadcastDoorbell = {
     device_id: string;
     user_id?: string;
 };
-
-interface DeviceData {
-    user_id: string;
-    device_name: string;
-    capabilities: any;
-    status: string;
-    last_seen: string;
-}
 
 // last_seen cadence. Must stay under the server's 15 min offline sweep and the
 // dashboard's ~7 min freshness window for the online dot.
@@ -309,16 +303,27 @@ export class RemoteChannel {
     private _user: User | null = null;
     get user(): User | null { return this._user; }
 
-    constructor(private readonly enrollment?: { serverUrl: string }) {}
+    private readonly api: DeviceApi;
+    private stopRouteListener?: () => void;
+
+    constructor(private readonly enrollment?: { serverUrl: string }) {
+        this.api = new DeviceApi(enrollment?.serverUrl ?? '', () => this.getAccessToken(), clockAwareFetch);
+    }
 
     initialize(url: string, key: string): void {
         // autoRefreshToken:false — we drive refresh ourselves (startTokenRefresh(),
         // see TOKEN_REFRESH_INTERVAL_MS) instead of auth-js's local-clock-driven
         // ticker. clockAwareFetch — see the clock-skew correction block above.
+        const route = this.enrollment && deviceSdkTransport(
+            this.enrollment.serverUrl, () => this.lastKnownSession?.access_token, clockAwareFetch,
+        );
+        this.stopRouteListener?.();
+        if (route) this.stopRouteListener = rolloutManager.onChange(DEVICE_BACKEND_FLAG, route.closeSocket);
         this.client = createClient(url, key, {
             auth: { autoRefreshToken: false },
-            global: { fetch: clockAwareFetch },
+            global: { fetch: route?.fetch ?? clockAwareFetch },
             realtime: {
+                transport: route?.transport,
                 reconnectAfterMs: (tries: number) => this.reconnectDelayMs(tries),
                 // supabase-js's resolver ends in `?? supabaseKey`, so after SIGNED_OUT
                 // the socket silently re-pins to the anon key and every private-channel
@@ -550,12 +555,14 @@ export class RemoteChannel {
 
     async findDevice(deviceId: string) {
         if (!this.client) throw new Error('Client not initialized');
-        const { data, error } = await this.client
-            .from('mcp_devices')
-            .select('id, device_name')
-            .eq('id', deviceId)
-            .eq('user_id', this.user?.id)
-            .maybeSingle();
+        const { data, error } = usesDeviceBackend()
+            ? await this.api.findDevice(deviceId)
+            : await this.client
+                .from('mcp_devices')
+                .select('id, device_name')
+                .eq('id', deviceId)
+                .eq('user_id', this.user?.id)
+                .maybeSingle();
 
         if (error) {
             console.error('[DEBUG] Failed to find device:', error.message);
@@ -567,11 +574,13 @@ export class RemoteChannel {
 
     async updateDevice(deviceId: string, updates: any) {
         if (!this.client) throw new Error('Client not initialized');
-        const { data, error } = await this.client
-            .from('mcp_devices')
-            .update(updates)
-            .eq('id', deviceId)
-            .select();
+        const { data, error } = usesDeviceBackend()
+            ? await this.api.updateDevice(deviceId, updates)
+            : await this.client
+                .from('mcp_devices')
+                .update(updates)
+                .eq('id', deviceId)
+                .select();
 
         if (error) {
             console.error('[DEBUG] Failed to update device:', error.message);
@@ -579,23 +588,6 @@ export class RemoteChannel {
         } else {
             console.debug('[DEBUG] Device updated successfully');
         }
-        return { data, error };
-    }
-
-    async createDevice(deviceData: DeviceData) {
-        if (!this.client) throw new Error('Client not initialized');
-        const { data, error } = await this.client
-            .from('mcp_devices')
-            .insert(deviceData)
-            .select()
-            .single();
-
-        if (error) {
-            console.error('[DEBUG] Failed to create device:', error.message);
-            await captureRemote('remote_channel_create_device_error', { error });
-            throw error;
-        }
-        console.debug('[DEBUG] Device created successfully');
         return { data, error };
     }
 
@@ -820,11 +812,13 @@ export class RemoteChannel {
                 return false;
             }
             // update capabilities based on the status of mqttReady
-            const { error } = await this.client
-                .from('mcp_devices')
-                .update({ capabilities })
-                .eq('id', this.deviceId)
-                .abortSignal(this.deviceRowWriteSignal());
+            const { error } = usesDeviceBackend()
+                ? await this.api.updateDevice(this.deviceId, { capabilities }, this.deviceRowWriteSignal())
+                : await this.client
+                    .from('mcp_devices')
+                    .update({ capabilities })
+                    .eq('id', this.deviceId)
+                    .abortSignal(this.deviceRowWriteSignal());
             return !error;
         }).catch(() => false);
         this.mqttCapabilityWriteChain = write;
@@ -1133,14 +1127,16 @@ export class RemoteChannel {
             return;
         }
 
-        const { data: pending, error } = await this.client
-            .from('mcp_remote_calls')
-            .select('id,device_id')
-            .eq('device_id', this.deviceId)
-            .eq('status', 'pending')
-            .gt('timeout_at', 'now')
-            .order('created_at', { ascending: true })
-            .limit(PENDING_RECOVERY_BATCH_SIZE);
+        const { data: pending, error } = usesDeviceBackend()
+            ? await this.api.pending(this.deviceId)
+            : await this.client
+                .from('mcp_remote_calls')
+                .select('id,device_id')
+                .eq('device_id', this.deviceId)
+                .eq('status', 'pending')
+                .gt('timeout_at', 'now')
+                .order('created_at', { ascending: true })
+                .limit(PENDING_RECOVERY_BATCH_SIZE);
 
         if (error) {
             console.error('[DEBUG] Failed to query pending calls after reconnect:', error.message);
@@ -1184,6 +1180,22 @@ export class RemoteChannel {
         }
     }
 
+    private claimThroughBackend(callId: string) {
+        void captureFeature('claim_after_doorbell_requested', this._user?.id ?? '', {
+            call_id: callId, device_id: this.deviceId!,
+        });
+        return this.api.claim(this.deviceId, callId);
+    }
+
+    private deliverClaim(row: any, source: CallSource) {
+        observeTransport({
+            stage: 'call_claimed', callId: row.id, deviceId: this.deviceId,
+            userId: this.user?.id, claimedBy: source,
+        });
+        rolloutManager.updateFromCall(row.metadata?.rollouts);
+        this.dispatchToolCall({ new: row, claimed: true });
+    }
+
     /**
      * Handle a 'new_call' doorbell. It carries ids only; one conditional update
      * claims the row (pending -> executing) and returns it, and it is handed to
@@ -1218,38 +1230,35 @@ export class RemoteChannel {
         // this atomically excludes expired rows despite client clock skew.
         let row: any = null;
         let claimError: any = null;
+        // Never downgrade a retry to a direct request when the backend fails.
+        // A newly enabled flag takes effect even between direct attempts.
+        let backend = usesDeviceBackend();
         for (const delayMs of [0, 500, 1500]) {
             if (delayMs > 0) await this.sleep(delayMs);
             if (generation !== this.authGeneration || this.shuttingDown || this.sessionLost || this.handlingSignedOut) return;
-            const { data, error } = await this.client
-                .from('mcp_remote_calls')
-                .update({ status: 'executing' })
-                .eq('id', callId)
-                .eq('device_id', this.deviceId)
-                .eq('status', 'pending')
-                .gt('timeout_at', 'now')
-                .select('*');
+            backend ||= usesDeviceBackend();
+            const { data, error } = backend
+                ? await this.claimThroughBackend(callId)
+                : await this.client
+                    .from('mcp_remote_calls')
+                    .update({ status: 'executing' })
+                    .eq('id', callId)
+                    .eq('device_id', this.deviceId)
+                    .eq('status', 'pending')
+                    .gt('timeout_at', 'now')
+                    .select('*');
             if (!error) {
                 row = data?.[0] ?? null;
                 break;
             }
-            // Left set on purpose: a later clean empty result may still mean our
-            // own attempt committed, so the read-back below must run.
+            // Even a clean empty retry can mean the first write committed.
             claimError = error;
             console.debug(`[DEBUG] Doorbell claim attempt failed for ${callId}: ${error.message} — retrying`);
         }
 
         if (generation !== this.authGeneration || this.shuttingDown || this.sessionLost || this.handlingSignedOut) return;
         if (row) {
-            // Who ran the call: MQTT, Broadcast, or the scan for waiting calls.
-            observeTransport({ stage: 'call_claimed', callId, deviceId: this.deviceId, userId: this.user?.id, claimedBy: source });
-            // The server writes the user's rollouts into every call row; a row
-            // without them (an older server) keeps what the device has.
-            rolloutManager.update(row.metadata?.rollouts);
-            this.dispatchToolCall({
-                new: row,
-                claimed: true,
-            });
+            this.deliverClaim(row, source);
             return;
         }
         if (!claimError) {
@@ -1263,13 +1272,15 @@ export class RemoteChannel {
 
         // A failed claim may never have reached the database, so read the row
         // back: still 'pending' means nobody holds it and it can be delivered.
-        const { data: current, error } = await this.client
-            .from('mcp_remote_calls')
-            .select('*')
-            .eq('id', callId)
-            .eq('device_id', this.deviceId)
-            .gt('timeout_at', 'now')
-            .maybeSingle();
+        const { data: current, error } = backend || usesDeviceBackend()
+            ? await this.api.readCall(this.deviceId, callId)
+            : await this.client
+                .from('mcp_remote_calls')
+                .select('*')
+                .eq('id', callId)
+                .eq('device_id', this.deviceId)
+                .gt('timeout_at', 'now')
+                .maybeSingle();
         if (error) {
             console.error(`[DEBUG] Doorbell row fetch failed for ${callId} after claim errors:`, error.message);
             await captureRemote('remote_channel_doorbell_fetch_error', { error });
@@ -1277,8 +1288,17 @@ export class RemoteChannel {
         }
         if (generation !== this.authGeneration || this.shuttingDown || this.sessionLost || this.handlingSignedOut) return;
         if (current?.status === 'pending') {
-            // No claim landed; device.ts claims it. Read-back already excludes
-            // expired rows using PostgreSQL time; its own claim does likewise.
+            // A backend claim must succeed before the executor remembers this ID.
+            // A failed attempt leaves the pending call eligible for recovery.
+            if (backend || usesDeviceBackend()) {
+                const retry = await this.claimThroughBackend(callId);
+                const claimed = retry.data?.[0];
+                if (!claimed || generation !== this.authGeneration || this.shuttingDown ||
+                    this.sessionLost || this.handlingSignedOut) return;
+                this.deliverClaim(claimed, source);
+                return;
+            }
+            // On the direct path device.ts still makes the final conditional claim.
             this.dispatchToolCall({
                 new: current,
             });
@@ -1536,18 +1556,21 @@ export class RemoteChannel {
      */
     async markCallExecuting(callId: string): Promise<boolean> {
         if (!this.client) throw new Error('Client not initialized');
-        const { data, error } = await this.client
-            .from('mcp_remote_calls')
-            .update({ status: 'executing' })
-            .eq('id', callId)
-            .eq('status', 'pending')
-            .gt('timeout_at', 'now')
-            .select('id');
+        const backend = usesDeviceBackend();
+        const { data, error } = backend
+            ? await this.claimThroughBackend(callId)
+            : await this.client
+                .from('mcp_remote_calls')
+                .update({ status: 'executing' })
+                .eq('id', callId)
+                .eq('status', 'pending')
+                .gt('timeout_at', 'now')
+                .select('id');
 
         if (error) {
             console.error('[DEBUG] Failed to mark call executing:', error.message);
             await captureRemote('remote_channel_mark_call_executing_error', { error });
-            return true; // preserve legacy behavior: execution proceeds despite the write error
+            return !backend; // Only the legacy direct path executes without a confirmed claim.
         }
 
         const claimed = !!data && data.length > 0;
@@ -1595,10 +1618,12 @@ export class RemoteChannel {
             userId: this.user?.id,
             timestampUtc: new Date().toISOString(),
         };
-        const { error } = await this.client
-            .from('mcp_remote_calls')
-            .update(updateData)
-            .eq('id', callId);
+        const { error } = usesDeviceBackend()
+            ? await this.api.result(this.deviceId, callId, updateData)
+            : await this.client
+                .from('mcp_remote_calls')
+                .update(updateData)
+                .eq('id', callId);
 
         if (error) {
             console.error('[DEBUG] Failed to update call result:', error.message);
@@ -1785,11 +1810,13 @@ export class RemoteChannel {
             this.lastDeviceStatus = status;
         }
 
-        const { error } = await this.client
-            .from('mcp_devices')
-            .update({ status: status, last_seen: 'now' })
-            .eq('id', deviceId)
-            .abortSignal(this.deviceRowWriteSignal());
+        const { error } = usesDeviceBackend()
+            ? await this.api.updateDevice(deviceId, { status, last_seen: 'now' }, this.deviceRowWriteSignal())
+            : await this.client
+                .from('mcp_devices')
+                .update({ status: status, last_seen: 'now' })
+                .eq('id', deviceId)
+                .abortSignal(this.deviceRowWriteSignal());
 
         if (error) {
             console.error(`[DEBUG] Failed to set status ${status}:`, error.message);
@@ -1871,7 +1898,8 @@ export class RemoteChannel {
                 session.access_token,
                 // A lost session's refresh token already failed to refresh;
                 // presenting it again can trip GoTrue's reuse detection.
-                this.sessionLost ? '' : session.refresh_token || ''
+                this.sessionLost ? '' : session.refresh_token || '',
+                usesDeviceBackend() ? this.enrollment!.serverUrl : ''
             ], {
                 timeout: 3000,
                 stdio: 'pipe', // Capture output to prevent blocking
@@ -1910,6 +1938,7 @@ export class RemoteChannel {
     }
 
     async unsubscribe() {
+        this.stopRouteListener?.();
         this.realtimeHealth.stop();
         // setOffline()'s durable write is the final word on `status` from here,
         // so stop the heartbeat and the channel callbacks from racing it. The

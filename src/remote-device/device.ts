@@ -131,7 +131,8 @@ export async function logoutRemoteDevice(
 						throw new Error("Refusing to refresh credentials with a different Supabase backend");
 					}
 					const client = createClient(
-						authContext.supabaseUrl,
+						// A refused access token cannot resolve a per-user rollout.
+						info.deviceBackendApi === true ? `${backend.origin}/device` : authContext.supabaseUrl,
 						info.supabasePublishableKey,
 						{
 							auth: {
@@ -294,6 +295,20 @@ export class MCPDevice {
         });
     }
 
+    // Resolve the route before auth-js can send a saved token. An expired
+    // token needs one more lookup after the backend has refreshed it.
+    private async restoreSession(credentials: AuthSession, deviceBackendApi: boolean) {
+        const getToken = () => this.remoteChannel.getAccessToken();
+        const loaded = deviceBackendApi &&
+            await rolloutManager.load(this.baseServerUrl, getToken, credentials.access_token);
+        const session = await this.remoteChannel.setSession(credentials);
+        if (!session.error && !loaded) {
+            const token = deviceBackendApi ? (await getToken() ?? credentials.access_token) : undefined;
+            await rolloutManager.load(this.baseServerUrl, getToken, token);
+        }
+        return session;
+    }
+
     async start() {
         try {
             console.log('🚀 Starting MCP Device...');
@@ -307,7 +322,7 @@ export class MCPDevice {
             this.desktop.onDisconnect((reason) => void this.handleLocalMcpLoss(reason));
 
             console.log(`⏳ Connecting to Remote MCP ${this.baseServerUrl}`);
-            const { supabaseUrl, anonKey } = await this.fetchSupabaseConfig();
+            const { supabaseUrl, anonKey, deviceBackendApi } = await this.fetchSupabaseConfig();
             console.log(`   - 🔌 Connected to Remote MCP`);
 
             // Initialize Remote Channel
@@ -323,7 +338,7 @@ export class MCPDevice {
 
             // 2. Set Session or Authenticate
             if (session) {
-                const { error } = await this.remoteChannel.setSession(session);
+                const { error } = await this.restoreSession(session, deviceBackendApi);
 
                 if (error) {
                     console.log('   - ⚠️ Persisted session invalid:', error.message);
@@ -372,7 +387,7 @@ export class MCPDevice {
                     this.deviceId = session.device_id;
                 }
                 // Set session in Remote Channel
-                const { error } = await this.remoteChannel.setSession(session);
+                const { error } = await this.restoreSession(session, deviceBackendApi);
                 if (error) throw error;
             }
 
@@ -380,11 +395,6 @@ export class MCPDevice {
             // Force save the current session immediately to ensure it's persisted
             await this.savePersistedConfig();
 
-            // Which rollouts are on for this user, known before it registers:
-            // asked now and again every 30 minutes, each time with the
-            // session's current token. setSession() may have refreshed the one
-            // device.json held, and the session keeps refreshing while it runs.
-            await rolloutManager.load(this.baseServerUrl, () => this.remoteChannel.getAccessToken());
             rolloutManager.startRefresh();
 
             const deviceName = os.hostname();
@@ -662,7 +672,11 @@ export class MCPDevice {
         }
         this.trustedAuthContext = trusted;
         console.debug('[DEBUG] Validated Supabase backend:', trusted.supabaseUrl);
-        return { supabaseUrl: trusted.supabaseUrl, anonKey: config.supabasePublishableKey };
+        return {
+            supabaseUrl: trusted.supabaseUrl,
+            anonKey: config.supabasePublishableKey,
+            deviceBackendApi: config.deviceBackendApi === true,
+        };
     }
 
     // Methods moved to RemoteChannel
@@ -762,7 +776,8 @@ export class MCPDevice {
             // path claims before dispatch and marks the payload `claimed`.
             const claimed = payload.claimed === true || await this.remoteChannel.markCallExecuting(call_id);
             if (!claimed) {
-                // markCallExecuting already logged the duplicate-delivery skip.
+                // No execution took place. A later recovery may still win this claim.
+                this.seenCallIds.delete(call_id);
                 return;
             }
 
