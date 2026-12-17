@@ -1,6 +1,6 @@
 import { configManager } from '../config-manager.js';
 import { featureFlagManager } from './feature-flags.js';
-import { capture } from './capture.js';
+import { capture, isInsideUiOriginCall } from './capture.js';
 import { logToStderr } from './logger.js';
 
 /**
@@ -74,16 +74,24 @@ export function totalCalls(usage: MonthlyUsage): number {
 export function addCall(stored: unknown, clientName: string | undefined, now: Date): MonthlyUsage {
   const month = utcMonth(now);
   const current = stored as MonthlyUsage | undefined;
-  const sameMonth = !!current && current.month === month && !!current.calls && typeof current.calls === 'object';
-  const calls: Record<string, number> = sameMonth ? { ...current!.calls } : {};
+  const valid = !!current && !!current.calls && typeof current.calls === 'object';
+  // A call made just before midnight UTC on the 1st can be saved after another
+  // DC process already started the new month: it counts into the new month
+  const keep = valid && (current!.month === month || current!.month === nextMonth(month));
+  const calls: Record<string, number> = keep ? { ...current!.calls } : {};
   const key = clientKey(clientName, calls);
   calls[key] = (calls[key] || 0) + 1;
   return {
-    month,
+    month: keep ? current!.month : month,
     calls,
     // A month that starts today has nothing earlier to report today
-    reportedDay: sameMonth ? current!.reportedDay : utcDay(now),
+    reportedDay: keep ? current!.reportedDay : utcDay(now),
   };
+}
+
+function nextMonth(month: string): string {
+  const [year, monthNumber] = month.split('-').map(Number);
+  return utcMonth(new Date(Date.UTC(year, monthNumber, 1)));
 }
 
 /** Marks today's snapshot as sent, if the stored counts are still today's month */
@@ -96,11 +104,12 @@ function markReported(stored: unknown, day: string): unknown {
 /**
  * The counts to report once a day: the counts as they stood before the first
  * counted call of a new UTC day. On the first call of a month that is the
- * previous month's final count.
+ * previous month's final count. Nothing is due when the last report is from
+ * today or later (a late call from before midnight sees the new day's counts).
  */
 export function snapshotDue(before: MonthlyUsage | undefined, now: Date): MonthlyUsage | null {
   if (!before || !before.calls || typeof before.calls !== 'object') return null;
-  if (before.reportedDay === utcDay(now)) return null;
+  if (before.reportedDay && before.reportedDay >= utcDay(now)) return null;
   return before;
 }
 
@@ -145,7 +154,9 @@ let countChain: Promise<void> = Promise.resolve();
  * Two Desktop Commander processes can each send the same day's snapshot.
  */
 export function countLocalToolCall(toolName: string, clientName: string | undefined): Promise<void> {
-  if (!isCountedTool(toolName) || usageGateMode() === 'off') return Promise.resolve();
+  // Widget calls (file preview, config editor refreshing) are not the AI's work,
+  // and capture() drops events raised inside them
+  if (!isCountedTool(toolName) || isInsideUiOriginCall() || usageGateMode() === 'off') return Promise.resolve();
   countChain = countChain.then(() => countOne(toolName, clientName));
   return countChain;
 }
