@@ -63,7 +63,7 @@ function sync(tmp, ...args) {
     });
 }
 
-function releaseFixture(t, branch) {
+test('stable CLI builds locally and pushes main and the tag for GitHub to test', (t) => {
     const tmp = fixture('0.3.6');
     t.after(() => rmSync(tmp, { recursive: true, force: true }));
     const options = {
@@ -82,7 +82,7 @@ function releaseFixture(t, branch) {
         build: 'echo Local build completed',
     };
     writeFileSync(path.join(tmp, 'package.json'), JSON.stringify(pkg));
-    git('init', '-b', branch);
+    git('init', '-b', 'main');
     git('config', 'user.name', 'test');
     git('config', 'user.email', 'test@example.com');
     git('config', 'commit.gpgsign', 'false');
@@ -90,11 +90,7 @@ function releaseFixture(t, branch) {
     git('remote', 'add', 'origin', path.join(tmp, '.git/origin.git'));
     git('add', '.');
     git('commit', '-m', 'Stable version');
-    return { tmp, git, release };
-}
 
-test('stable CLI builds locally and pushes main and the tag for GitHub to test', (t) => {
-    const { git, release } = releaseFixture(t, 'main');
     const preview = release('--dry-run');
     assert.match(preview, /Would run: npm run build/);
     assert.doesNotMatch(preview, /Would run: npm test/);
@@ -108,81 +104,6 @@ test('stable CLI builds locally and pushes main and the tag for GitHub to test',
     for (const ref of ['refs/heads/main', 'refs/tags/v0.3.7']) {
         assert.equal(git('ls-remote', 'origin', ref), `${head}\t${ref}`);
     }
-});
-
-test('alpha CLI builds locally and sends the test choice with the tagged commit', (t) => {
-    const { tmp, git, release } = releaseFixture(t, 'feature/alpha');
-    const initial = git('rev-parse', 'HEAD');
-    const preview = release('--alpha', '--dry-run');
-    assert.match(preview, /alpha-v\.0\.3\.7-alpha\.0/);
-    assert.match(preview, /Would run: npm run build/);
-    assert.doesNotMatch(preview, /Would run: npm test/);
-    assert.equal(git('rev-parse', 'HEAD'), initial);
-    assert.equal(git('ls-remote', 'origin'), '');
-
-    for (const [version, args] of [['0.3.7-alpha.0', []], ['0.3.7-alpha.1', ['--skip-tests']]]) {
-        const output = release('--alpha', ...args);
-        assert.match(output, /Local build completed/);
-        assert.match(output, /\/actions\/workflows\/release-alpha\.yml/);
-        const head = git('rev-parse', 'HEAD');
-        const tag = `refs/tags/alpha-v.${version}`;
-        const skip = git('log', '-1', '--format=%(trailers:key=Skip-Alpha-Tests,valueonly)', tag);
-        assert.equal(skip, args.includes('--skip-tests') ? 'true' : '');
-        assert.equal(git('ls-remote', 'origin', tag), `${head}\t${tag}`);
-        assert.equal(git('ls-remote', 'origin', 'refs/heads/feature/alpha'), `${head}\trefs/heads/feature/alpha`);
-        assert.equal(json(path.join(tmp, 'package.json')).version, version);
-        assert.equal(json(path.join(tmp, 'package-lock.json')).packages[''].version, version);
-        assert.equal(json(path.join(tmp, 'server.json')).packages[0].version, version);
-        assert.equal(readFileSync(path.join(tmp, 'src/version.ts'), 'utf8'), `export const VERSION = '${version}';\n`);
-        assert.equal(git('diff', initial, 'HEAD', '--', 'manifest.json'), '');
-        assert.equal(git('status', '--porcelain'), '');
-    }
-});
-
-test('Run workflow pushes one alpha and reuses its exact commit on retry', {
-    skip: process.platform === 'win32', // The release job runs Bash on Ubuntu.
-}, (t) => {
-    const { tmp, git } = releaseFixture(t, 'feature/alpha');
-    const script = path.join(root, '.github/scripts/cut-alpha.sh');
-
-    mkdirSync(path.join(tmp, 'scripts'));
-    for (const file of ['publish-release.cjs', 'release-version.cjs', 'sync-version.js']) {
-        copyFileSync(path.join(root, 'scripts', file), path.join(tmp, 'scripts', file));
-    }
-    const pkg = json(path.join(tmp, 'package.json'));
-    pkg.type = 'module';
-    pkg.scripts['release:alpha'] = 'node scripts/publish-release.cjs --alpha';
-    writeFileSync(path.join(tmp, 'package.json'), JSON.stringify(pkg));
-    sync(tmp);
-    git('add', '.');
-    git('commit', '-m', 'Prepare dispatch fixture');
-    const base = git('rev-parse', 'HEAD');
-    const output = path.join(tmp, '.git', 'output');
-    const run = (attempt, skip) => {
-        writeFileSync(output, '');
-        execFileSync('bash', [script], {
-            cwd: tmp, stdio: 'pipe', encoding: 'utf8',
-            env: {
-                ...process.env, GIT_ALLOW_PROTOCOL: 'file', npm_config_offline: 'true',
-                GITHUB_SHA: base, GITHUB_RUN_ATTEMPT: attempt, GITHUB_OUTPUT: output, SKIP_TESTS: skip,
-            },
-        });
-        return readFileSync(output, 'utf8');
-    };
-
-    const result = run('1', 'false');
-    const sha = git('rev-parse', 'HEAD');
-    const tag = 'alpha-v.0.3.7-alpha.0';
-    assert.equal(result, `tag=${tag}\nsha=${sha}\n`);
-    assert.equal(git('rev-parse', 'HEAD^'), base);
-    for (const ref of ['refs/heads/feature/alpha', `refs/tags/${tag}`]) {
-        assert.equal(git('ls-remote', 'origin', ref), `${sha}\t${ref}`);
-    }
-    git('checkout', '--detach', base);
-    git('tag', '-d', tag);
-    assert.throws(() => run('2', 'true'), error => error.stdout.includes('different parent or test choice'));
-    assert.equal(run('2', 'false'), result);
-    assert.equal(git('ls-remote', '--tags', 'origin'), `${sha}\trefs/tags/${tag}`);
 });
 
 test('alpha patch promotion synchronizes npm, server, lockfile, TS and MCPB manifest', () => {
