@@ -35,7 +35,9 @@ export const HELPER_START_TIMEOUT_MS = 15000;
 /**
  * How long a helper that hasn't answered yet keeps starting. A check that waits for it longer than
  * HELPER_START_TIMEOUT_MS fails, but the helper keeps starting, so the next checks can use it: stopped at 15 s,
- * a PowerShell that needs longer would start again for every check and never get there.
+ * a PowerShell that needs longer would start again for every check and never get there. It is stopped at this
+ * limit also with no check waiting: a stuck PowerShell never reads its input, so it would keep running in the
+ * install folder after Desktop Commander exits, and Windows can't delete a folder a process is in.
  */
 export const HELPER_LATE_START_MS = 60000;
 
@@ -311,8 +313,8 @@ export class PowerShellHelper {
   private answered = false;
   /** Made at each start and sent with every request; an answer has it, a line the profile printed doesn't */
   private token = '';
-  /** When the running helper process started, for HELPER_LATE_START_MS */
-  private startedAt = 0;
+  /** Stops the running helper if it hasn't answered HELPER_LATE_START_MS after its start */
+  private lateStartTimer: NodeJS.Timeout | undefined;
 
   /** args and limits replace the helper's arguments and time limits, for a stand-in in tests */
   constructor(
@@ -346,10 +348,10 @@ export class PowerShellHelper {
 
   /**
    * The waiting checks fail. A helper that answered before and stopped answering is stopped; one still starting
-   * keeps starting, for the next checks, until HELPER_LATE_START_MS after its start.
+   * keeps starting, for the next checks, until lateStartTimer stops it.
    */
   private timeLimitPassed(reason: string): void {
-    if (this.answered || Date.now() - this.startedAt >= this.limits.lateStartMs) this.fail(reason);
+    if (this.answered) this.fail(reason);
     else this.rejectWaiting(reason);
   }
 
@@ -374,7 +376,11 @@ export class PowerShellHelper {
     this.child = child;
     this.output = '';
     this.answered = false;
-    this.startedAt = Date.now();
+    const lateStartMs = this.limits.lateStartMs;
+    this.lateStartTimer = setTimeout(() => this.fail(`PowerShell did not answer in ${lateStartMs / 1000} seconds`),
+      lateStartMs);
+    // Like the helper itself, it never keeps Desktop Commander running
+    this.lateStartTimer.unref();
     this.token = randomBytes(16).toString('hex');
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => this.onOutput(child, chunk));
@@ -416,6 +422,7 @@ export class PowerShellHelper {
     if (answer?.token !== this.token) return;
     // Also an answer to a check that already failed while the helper was starting: it has started
     this.answered = true;
+    clearTimeout(this.lateStartTimer);
     const request = this.pending.get(answer.id);
     if (!request) return;
     this.pending.delete(answer.id);
@@ -438,6 +445,7 @@ export class PowerShellHelper {
   private fail(reason: string): void {
     const child = this.child;
     this.child = undefined;
+    clearTimeout(this.lateStartTimer);
     child?.kill();
     this.rejectWaiting(reason);
   }

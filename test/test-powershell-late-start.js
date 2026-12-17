@@ -1,10 +1,12 @@
 /**
  * A PowerShell helper that misses its start's time limit keeps starting: the waiting check fails, and the next
  * check waits for the same process and gets its answer. One that still hasn't answered at the late-start limit is
- * stopped. Stand-in helpers with short limits keep this fast.
+ * stopped, also with no check waiting. Stand-in helpers with short limits keep this fast.
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
+import { isRunning } from './helpers/process-tree.js';
+import { waitUntil } from './helpers/wait.js';
 
 const LIMITS = { startMs: 1500, answerMs: 2000, lateStartMs: 4000 };
 const START_TIMEOUT = { message: 'PowerShell did not answer in 1.5 seconds' };
@@ -53,15 +55,14 @@ describe('a PowerShell helper that starts late', () => {
     assert.equal(slow.pid, pid, 'the process that started late answers, not a new one');
   });
 
-  test('one still not answering at the late-start limit is stopped, and the next check starts a new one', async () => {
+  test('one still not answering at the late-start limit is stopped with no check waiting', async () => {
     const never = helper('setInterval(() => {}, 1 << 30)');
     await assert.rejects(never.read('Get-Date'), START_TIMEOUT);
     const pid = never.pid;
-    assert.notEqual(pid, undefined, 'kept after the first check failed at 1.5 s');
-    await assert.rejects(never.read('Get-Date'), START_TIMEOUT);
-    assert.equal(never.pid, pid, 'kept after the second check failed at 3 s');
-    await assert.rejects(never.read('Get-Date'), START_TIMEOUT);
-    assert.equal(never.pid, undefined, 'stopped when the third check failed at 4.5 s, past the 4 s limit');
+    assert.notEqual(pid, undefined, 'kept after the check failed at 1.5 s');
+    assert.ok(isRunning(pid));
+    await waitUntil(() => never.pid === undefined, LIMITS.lateStartMs + 2000, 'the helper is stopped at 4 s');
+    await waitUntil(() => !isRunning(pid), 5000, 'its process ended');
     await assert.rejects(never.read('Get-Date'), START_TIMEOUT);
     assert.ok(never.pid !== undefined && never.pid !== pid, 'the next check started a new helper');
   });
