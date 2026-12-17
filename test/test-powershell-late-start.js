@@ -1,9 +1,12 @@
 /**
  * A PowerShell helper that misses its start's time limit keeps starting: the waiting check fails, and the next
  * check waits for the same process and gets its answer. One that still hasn't answered at the late-start limit is
- * stopped, also with no check waiting. Stand-in helpers with short limits keep this fast.
+ * stopped, also with no check waiting, and before the process that started it ends. Stand-in helpers with short
+ * limits keep this fast.
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { after, before, describe, test } from 'node:test';
 import { isRunning } from './helpers/process-tree.js';
 import { waitUntil } from './helpers/wait.js';
@@ -65,5 +68,32 @@ describe('a PowerShell helper that starts late', () => {
     await waitUntil(() => !isRunning(pid), 5000, 'its process ended');
     await assert.rejects(never.read('Get-Date'), START_TIMEOUT);
     assert.ok(never.pid !== undefined && never.pid !== pid, 'the next check started a new helper');
+  });
+
+  // A stuck helper never reads its input, so it can't see Desktop Commander end; Desktop Commander has no exit
+  // handler and ends when nothing holds it. Left running, the helper would keep the install folder in use.
+  test('a stuck helper does not outlive the process that started it', async () => {
+    const moduleUrl = new URL('../dist/utils/powershell-commands.js', import.meta.url).href;
+    const script = `
+      const { PowerShellHelper } = await import(${JSON.stringify(moduleUrl)});
+      const stuck = ['-e', 'setInterval(() => {}, 1 << 30)'];
+      const helper = new PowerShellHelper(process.execPath, stuck, ${JSON.stringify(LIMITS)});
+      await helper.read('Get-Date').catch(() => {});
+      console.log(helper.pid);`;
+    const server = spawn(process.execPath, ['--input-type=module', '-e', script],
+      { stdio: ['ignore', 'pipe', 'inherit'] });
+    let output = '';
+    server.stdout.on('data', (chunk) => { output += chunk; });
+    await once(server, 'exit', { signal: AbortSignal.timeout(LIMITS.lateStartMs + 10000) }).catch((error) => {
+      server.kill();
+      throw error;
+    });
+    const pid = Number(output.trim());
+    assert.ok(pid > 0, `the stand-in server printed its helper's pid: ${output}`);
+    try {
+      await waitUntil(() => !isRunning(pid), 2000, 'the helper was stopped before the server ended');
+    } finally {
+      if (isRunning(pid)) process.kill(pid);
+    }
   });
 });
