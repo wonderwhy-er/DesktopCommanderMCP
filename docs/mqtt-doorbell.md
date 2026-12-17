@@ -1,16 +1,19 @@
-# MQTT shadow analytics
+# MQTT command delivery
 
-MQTT starts automatically in the background while Broadcast connects. No flag is needed
-for shadow observation. Enrollment or MQTT failure leaves Broadcast working.
+`MQTT_TRANSPORT_ENABLED` enables MQTT on the device. When MQTT is ready, the
+device advertises `transport_mqtt_v1`. With `MQTT_ON_DEVICE_EXECUTION_ENABLED`
+also enabled, MQTT handles commands. Otherwise Broadcast handles them.
+`received_from_backend` records `mqtt_command` or `broadcast_command` as the
+operation and `selected` or `observed` as the outcome.
 
-The `MQTT` branch records MQTT receipts without fetching, claiming or executing calls.
-Broadcast handles execution and pending-call recovery for all eligible calls,
-without filtering on `metadata.transport`. MQTT reconnects only restore observation.
-
-The device advertises `transport_mqtt_v1` when MQTT is ready so the backend can publish
-shadow notifications. Pair this branch with a backend that keeps Broadcast authoritative.
-`MQTT_TRANSPORT_ENABLED` gates backend MQTT publications and enrollment; when it is off,
-the backend sends no MQTT command.
+When the execution route and local executor are ready, the device checks for pending
+calls. It emits `call_recovery_started` for each call it tries to recover. This check
+runs on readiness, without continuous polling. A confirmed `call_claimed` identifies
+the winning route as `mqtt`, `broadcast` or `recovery`. Join the events by `call_id`.
+The device emits `tool_call_completed` with `success`, `tool_error`, `timeout` or
+`exception` before writing the result. With MQTT off and a known origin, a successful
+terminal write emits `publish_from_device` with `result_saved`, `tool_error_saved`
+or `failure_saved`.
 
 This receiver accepts the three required identifiers plus the optional legacy
 `IS_MQTT_EXECUTION_ENABLED` boolean for compatibility with existing backend publishers.
