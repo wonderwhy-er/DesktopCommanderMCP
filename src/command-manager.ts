@@ -546,7 +546,8 @@ class CommandManager {
                         ? { verdict: 'failed', reason: `${runs} isn't installed here, so the command given to it can't be read`,
                             failureCategory: 'shell_unavailable', reader: getShellType(runs) }
                         : await this.checkText(text, reader, checked, { cmdDelayedExpansion: innerMode }, reviewedRules);
-                    if (inner.verdict === 'blocked') return inner;
+                    // An earlier text's helper failure stays in telemetry, unless this one has its own
+                    if (inner.verdict === 'blocked') return { ...helperFailure, ...inner };
                     if (inner.verdict === 'failed') unreadable ??= inner;
                     if (inner.verdict === 'unseen') unseen.push(...inner.unseen);
                     if (inner.helperFailure) helperFailure = { helperFailure: inner.helperFailure };

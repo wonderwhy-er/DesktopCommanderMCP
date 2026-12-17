@@ -28,9 +28,29 @@ export const HELPER_TIMEOUT_MS = 5000;
 /**
  * How long the first check waits after a helper starts, PowerShell's start
  * and the user's profile included: about a second for Windows PowerShell,
- * longer on a busy machine or with a slow profile
+ * longer on a busy machine or with a slow profile. Then that check fails, and
+ * the helper keeps starting (see HELPER_LATE_START_MS).
  */
 export const HELPER_START_TIMEOUT_MS = 15000;
+
+/**
+ * How long a helper that missed HELPER_START_TIMEOUT_MS may keep starting,
+ * counted from its start. Checks meanwhile fail at once, rather than each wait
+ * for a new PowerShell that is also too slow; one that still hasn't answered
+ * is stopped.
+ */
+export const HELPER_LATE_START_MS = 60000;
+
+/** A helper's time limits; tests give shorter ones */
+export interface HelperLimits {
+  startMs: number;
+  answerMs: number;
+  lateStartMs: number;
+}
+
+const HELPER_LIMITS: HelperLimits = {
+  startMs: HELPER_START_TIMEOUT_MS, answerMs: HELPER_TIMEOUT_MS, lateStartMs: HELPER_LATE_START_MS
+};
 
 /** The folder Desktop Commander is installed in, where its own node:local process runs too */
 const mcpRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -302,13 +322,18 @@ export class PowerShellHelper {
   private nextId = 1;
   private readonly pending = new Map<number, PendingRequest>();
   private timer: NodeJS.Timeout | undefined;
+  /** Stops a helper that is still starting at limits.lateStartMs */
+  private lateStartTimer: NodeJS.Timeout | undefined;
   /** Whether the running helper process has answered yet: until then its start counts in the time limit */
   private answered = false;
+  /** The start's time limit passed without an answer: reads fail at once until the helper answers */
+  private startingLate = false;
   /** Made at each start and sent with every request; an answer has it, a line the profile printed doesn't */
   private token = '';
 
-  /** args replace the helper's arguments, for a stand-in in tests */
-  constructor(private readonly program: string, private readonly args: string[] = helperArgs(program)) {}
+  /** args replace the helper's arguments, and limits its time limits, for a stand-in in tests */
+  constructor(private readonly program: string, private readonly args: string[] = helperArgs(program),
+              private readonly limits: HelperLimits = HELPER_LIMITS) {}
 
   /** The running helper's process id: undefined before the first read and after the process ended */
   get pid(): number | undefined {
@@ -317,6 +342,10 @@ export class PowerShellHelper {
 
   /** Reads one command. It rejects when the helper doesn't answer in time, can't start, or ends first. */
   read(command: string): Promise<CommandReading> {
+    // Waiting again for a PowerShell that missed its start's time limit would make every command wait
+    if (this.startingLate) {
+      return Promise.reject(new PowerShellHelperError('PowerShell is still starting', 'start_timeout'));
+    }
     const child = this.child ?? this.start();
     const id = this.nextId++;
     return new Promise<CommandReading>((resolve, reject) => {
@@ -329,9 +358,18 @@ export class PowerShellHelper {
 
   /** The time limit for the oldest waiting request: longer while the helper hasn't answered since it started */
   private startTimeLimit(): NodeJS.Timeout {
-    const limitMs = this.answered ? HELPER_TIMEOUT_MS : HELPER_START_TIMEOUT_MS;
-    const failure = this.answered ? 'answer_timeout' : 'start_timeout';
-    return setTimeout(() => this.fail(`PowerShell did not answer in ${limitMs / 1000} seconds`, failure), limitMs);
+    const limitMs = this.answered ? this.limits.answerMs : this.limits.startMs;
+    const message = `PowerShell did not answer in ${limitMs / 1000} seconds`;
+    return setTimeout(() => this.answered ? this.fail(message, 'answer_timeout') : this.startLate(message), limitMs);
+  }
+
+  /**
+   * The start's time limit passed: the waiting reads fail, and PowerShell keeps starting, so on a machine where
+   * it needs longer, later checks get it ready instead of each starting and stopping a new one
+   */
+  private startLate(message: string): void {
+    this.startingLate = true;
+    this.rejectWaiting(message, 'start_timeout');
   }
 
   /** Ends the helper process. The next read starts a new one. */
@@ -355,6 +393,12 @@ export class PowerShellHelper {
     this.child = child;
     this.output = '';
     this.answered = false;
+    this.startingLate = false;
+    const { lateStartMs } = this.limits;
+    this.lateStartTimer = setTimeout(
+      () => this.fail(`PowerShell did not start in ${lateStartMs / 1000} seconds`, 'start_timeout'), lateStartMs);
+    // Only a waiting read keeps Desktop Commander running
+    this.lateStartTimer.unref();
     this.token = randomBytes(16).toString('hex');
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => this.onOutput(child, chunk));
@@ -394,10 +438,14 @@ export class PowerShellHelper {
       return;
     }
     // Only the helper has this start's token: the profile ran before the helper read a request
-    const request = answer?.token === this.token ? this.pending.get(answer.id) : undefined;
+    if (answer?.token !== this.token) return;
+    // Any answer, also one to a read that already failed, says the helper has started
+    this.answered = true;
+    this.startingLate = false;
+    clearTimeout(this.lateStartTimer);
+    const request = this.pending.get(answer.id);
     if (!request) return;
     this.pending.delete(answer.id);
-    this.answered = true;
     clearTimeout(this.timer);
     this.timer = this.pending.size > 0 ? this.startTimeLimit() : undefined;
     if (typeof answer.error === 'string') {
@@ -417,9 +465,16 @@ export class PowerShellHelper {
   private fail(reason: string, failure: PowerShellHelperFailure): void {
     const child = this.child;
     this.child = undefined;
+    this.startingLate = false;
+    clearTimeout(this.lateStartTimer);
+    child?.kill();
+    this.rejectWaiting(reason, failure);
+  }
+
+  /** Every waiting read fails */
+  private rejectWaiting(reason: string, failure: PowerShellHelperFailure): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    child?.kill();
     const waiting = [...this.pending.values()];
     this.pending.clear();
     for (const request of waiting) request.reject(new PowerShellHelperError(reason, failure));
@@ -500,28 +555,32 @@ export function runningPowerShellHelpers(): number[] {
 /** After one of these the next word is a program: a statement or pipeline break, the call operator &, a group */
 const PROGRAM_STARTS = new Set([';', '|', '&', '(', '{', '\n', '\r']);
 /** A word ends at one of these too, but the next word is the same kind as the one before */
-const WORD_ENDS = /[\s)},<>=]/;
-/** Start-Process and its aliases: the first word after them that isn't a parameter is a program */
+const WORD_ENDS = /[\s)}<>=]/;
+/** Start-Process and its aliases: -FilePath, or the first word that isn't a parameter or its value, is a program */
 const START_PROCESS = new Set(['start-process', 'start', 'saps']);
-/** A subexpression in a double-quoted string runs its commands: "state: $(sc query)" */
-const SUBEXPRESSION = /\$\(([^()]*)\)/g;
+/** Start-Process's parameters that take no value, with their aliases; the rest are followed by their value */
+const START_PROCESS_SWITCHES = new Set(['wait', 'nonewwindow', 'nnw', 'passthru', 'loaduserprofile', 'lup',
+  'usenewenvironment', 'whatif', 'wi', 'confirm', 'cf', 'verbose', 'vb', 'debug', 'db']);
 
-/** What the next word of a command is: a program, a program even when quoted (after & or .), what Start-Process
- * starts (unless it's a parameter), or an argument */
-type NextWord = 'program' | 'call' | 'started' | 'argument';
+/**
+ * What the next word of a command is: a program, a program even when quoted (after &, . or -FilePath), what
+ * Start-Process starts unless it's a parameter, a Start-Process parameter's value, or an argument
+ */
+type NextWord = 'program' | 'call' | 'started' | 'value' | 'argument';
 
 /**
  * The programs a PowerShell command runs, read without PowerShell, for when the helper fails: the first word of
- * each statement, pipeline stage, group and script block, the word after & and ., what Start-Process starts, and
- * the same inside "$(...)". A $variable before it is skipped ($out = sc query). An argument is never a program
- * (git init, cd C:\repos\net), so a program another program starts is missed (cmd /c sc).
+ * each statement, pipeline stage, group and script block, the word after & and ., what Start-Process starts
+ * (positional or -FilePath), and the same inside "$(...)". A $variable before it is skipped ($out = sc query).
+ * An argument is never a program (git init, cd C:\repos\net), so a program another program starts is missed
+ * (cmd /c sc).
  */
 export function guessPowerShellPrograms(command: string): string[] {
   const programs: string[] = [];
   let next: NextWord = 'program';
   for (const word of commandWords(command)) {
     if (word.startsWith('"')) {
-      for (const [, inner] of word.matchAll(SUBEXPRESSION)) programs.push(...guessPowerShellPrograms(inner));
+      for (const inner of subexpressions(word)) programs.push(...guessPowerShellPrograms(inner));
     }
     const read = readWord(word, next);
     if (read.program !== undefined) programs.push(read.program);
@@ -534,13 +593,44 @@ export function guessPowerShellPrograms(command: string): string[] {
 function readWord(word: string, next: NextWord): { program?: string; next: NextWord } {
   if (PROGRAM_STARTS.has(word)) return { next: word === '&' ? 'call' : 'program' };
   if (next === 'argument') return { next };
-  if (next === 'started' && word.startsWith('-')) return { next };
+  if (next === 'value') return { next: 'started' };
+  if (next === 'started' && word.startsWith('-')) return readStartProcessParameter(word);
   if (next === 'program' && word.startsWith('$')) return { next };
   // A string where a command starts is a value, not a program: $mode = "init"
   if (next === 'program' && /^["']/.test(word)) return { next: 'argument' };
   if (word === '.') return { next: 'call' };
   const program = word.replace(/["']/g, '');
   return { program, next: START_PROCESS.has(program.toLowerCase()) ? 'started' : 'argument' };
+}
+
+/**
+ * A Start-Process parameter: -FilePath (or -PSPath, -Path) names the program, then or in -FilePath:sc; a switch
+ * is followed by the next parameter or the program; any other parameter by its value (-WorkingDirectory C:\x)
+ */
+function readStartProcessParameter(word: string): { program?: string; next: NextWord } {
+  const colon = word.indexOf(':');
+  const name = word.slice(1, colon === -1 ? undefined : colon).toLowerCase();
+  const filePath = name !== '' && ('filepath'.startsWith(name) || name === 'pspath' || name === 'path');
+  if (colon !== -1) {
+    return filePath ? { program: word.slice(colon + 1).replace(/["']/g, ''), next: 'argument' } : { next: 'started' };
+  }
+  if (filePath) return { next: 'call' };
+  return { next: START_PROCESS_SWITCHES.has(name) ? 'started' : 'value' };
+}
+
+/** The text of each $(...) in a double-quoted word, brackets in it included: "state: $( (sc query) )" */
+function subexpressions(word: string): string[] {
+  const texts: string[] = [];
+  for (let start = word.indexOf('$('); start !== -1; start = word.indexOf('$(', start + 2)) {
+    let depth = 0;
+    let end = start + 1;
+    for (; end < word.length; end++) {
+      if (word[end] === '(') depth++;
+      else if (word[end] === ')' && --depth === 0) break;
+    }
+    texts.push(word.slice(start + 2, end));
+  }
+  return texts;
 }
 
 /**

@@ -61,10 +61,14 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
     for (const command of [
       'Start-Process "C:\\Windows\\System32\\sc" -Wait',
       'Start-Process -FilePath sc -ArgumentList query',
+      'Start-Process -WorkingDirectory C:\\Windows\\System32 -FilePath sc -ArgumentList query',
+      'Start-Process -Wait -NoNewWindow sc',
+      'Start-Process -FilePath:sc',
       '& "C:\\Program Files\\Tools\\sc" query',
       '$out = sc query',
       'Get-Service | ForEach-Object { sc query $_.Name }',
       'Write-Output "state: $(sc query)"',
+      'Write-Output "state: $( (sc query) )"',
       'Write-Output start\nsc query',
     ]) {
       assert.deepEqual(await commandManager.checkCommand(command, pwsh), { verdict: 'blocked', name: 'sc' }, command);
@@ -94,5 +98,10 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
     assert.equal(allowed.helperFailure, 'ended');
     const blocked = await commandManager.checkCommand("pwsh -c 'sc query'", '/bin/bash');
     assert.deepEqual(blocked, { verdict: 'blocked', name: 'sc' });
+    // A program blocked in a later nested text: the refusal keeps the earlier text's helper failure
+    const later = await commandManager.checkCommandDetailed(
+      "pwsh -c 'Write-Output hi'; bash -c 'sudo ls'", '/bin/bash');
+    assert.equal(later.verdict, 'blocked', JSON.stringify(later));
+    assert.equal(later.helperFailure, 'ended');
   });
 });
