@@ -69,6 +69,12 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
       'Get-Service | ForEach-Object { sc query $_.Name }',
       'Write-Output "state: $(sc query)"',
       'Write-Output "state: $( (sc query) )"',
+      'Write-Output "state: $(Write-Output $(sc query))"',
+      'Write-Output "$(Get-Date) $(sc query)"',
+      'iex "sc query"',
+      "Invoke-Expression -Command 'sc query'",
+      "iex -Command:'sc query'",
+      'powershell -c "iex \'sc query\'"',
       'Write-Output start\nsc query',
       '<# note #> sc query',
       'powershell -NoProfile -ExecutionPolicy Bypass -Command "Write-Output a; sc create X"',
@@ -90,9 +96,20 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
       "[pscustomobject]@{ Name='a'; Init=1 }",
       "$versions = @{ net = '4.8' }",
       'powershell -NoProfile -File C:\\scripts\\init.ps1',
+      "iex 'Write-Output init'",
     ]) {
       assert.equal((await commandManager.checkCommand(command, pwsh)).verdict, 'allowed', command);
     }
+  });
+
+  // The search runs on the server's one thread, so a slow one holds up every other tool call
+  test('a long command with $( nested deep is read in time', async () => {
+    const depth = 20_000;
+    const command = `Write-Output "${'$('.repeat(depth)}x${')'.repeat(depth)}"; sc query`;
+    const started = performance.now();
+    assert.deepEqual(await commandManager.checkCommand(command, pwsh), { verdict: 'blocked', name: 'sc' });
+    const ms = performance.now() - started;
+    assert.ok(ms < 2000, `${command.length} characters took ${Math.round(ms)} ms`);
   });
 
   test('Run once skips the approved name, and another blocked name still blocks', async () => {

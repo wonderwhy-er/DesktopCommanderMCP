@@ -563,6 +563,8 @@ const START_PROCESS_SWITCHES = new Set(['wait', 'nonewwindow', 'nnw', 'passthru'
   'usenewenvironment', 'whatif', 'wi', 'confirm', 'cf', 'verbose', 'vb', 'debug', 'db']);
 /** Shells whose -Command (-c), or /c (/k) for cmd, is followed by a command text: powershell -Command "sc query" */
 const SHELLS = new Set(['powershell', 'pwsh', 'cmd']);
+/** Invoke-Expression and its alias: its first word that isn't a parameter, or its -Command, is a command text */
+const EXPRESSIONS = new Set(['invoke-expression', 'iex']);
 
 /**
  * What the next word of a command is:
@@ -570,9 +572,10 @@ const SHELLS = new Set(['powershell', 'pwsh', 'cmd']);
  * - call: a program even when quoted (after &, . or -FilePath)
  * - started, value: what Start-Process starts unless it's a parameter; a Start-Process parameter's value
  * - shell, text: a shell's parameter, until -Command or /c; the command text after it
+ * - expression: Invoke-Expression's command text, unless it's a parameter
  * - argument
  */
-type NextWord = 'program' | 'call' | 'started' | 'value' | 'shell' | 'text' | 'argument';
+type NextWord = 'program' | 'call' | 'started' | 'value' | 'shell' | 'text' | 'expression' | 'argument';
 
 /** One word as guessPowerShellPrograms reads it: the program it names, a command text in it, the next word's kind */
 interface WordReading {
@@ -584,22 +587,22 @@ interface WordReading {
 /**
  * The programs a PowerShell command runs, read without PowerShell, for when the helper fails: the first word of
  * each statement, pipeline stage, group and script block, the word after & and ., what Start-Process starts
- * (positional or -FilePath), and the same inside "$(...)" and a shell's -Command or /c text. A $variable or a
- * hashtable key before = is skipped ($out = sc query, @{ format = 'json' }). An argument is never a program
- * (git init, cd C:\repos\net), so a program another program starts in other ways is missed (bash -c "sudo ls").
+ * (positional or -FilePath), and the same inside "$(...)", a shell's -Command or /c text and Invoke-Expression's
+ * text. A $variable or a hashtable key before = is skipped ($out = sc query, @{ format = 'json' }). An argument is
+ * never a program (git init, cd C:\repos\net), so a program started in other ways is missed (bash -c "sudo ls").
+ * It runs while the helper fails, on the server's one thread: its time grows in step with the command's length.
  */
-export function guessPowerShellPrograms(command: string): string[] {
-  const programs: string[] = [];
+export function guessPowerShellPrograms(command: string, programs: string[] = []): string[] {
   const words = commandWords(command);
   let next: NextWord = 'program';
   for (let at = 0; at < words.length; at++) {
     const word = words[at];
     if (word.startsWith('"')) {
-      for (const inner of subexpressions(word)) programs.push(...guessPowerShellPrograms(inner));
+      for (const inner of subexpressions(word)) guessPowerShellPrograms(inner, programs);
     }
     const read = readWord(word, next, words[at + 1] === '=');
     if (read.program !== undefined) programs.push(read.program);
-    if (read.text !== undefined) programs.push(...guessPowerShellPrograms(read.text));
+    if (read.text !== undefined) guessPowerShellPrograms(read.text, programs);
     next = read.next;
   }
   return programs;
@@ -612,7 +615,9 @@ function readWord(word: string, next: NextWord, beforeEquals: boolean): WordRead
   if (next === 'value') return { next: 'started' };
   if (next === 'started' && word.startsWith('-')) return readStartProcessParameter(word);
   if (next === 'shell') return { next: isCommandTextParameter(word) ? 'text' : 'shell' };
-  if (next === 'text' && /^["']/.test(word)) return { text: unquoted(word), next: 'argument' };
+  if (next === 'expression' && word.startsWith('-')) return readExpressionParameter(word);
+  const textNext = next === 'text' || next === 'expression';
+  if (textNext && /^["']/.test(word)) return { text: unquoted(word), next: 'argument' };
   if (next === 'program' && (word.startsWith('$') || beforeEquals)) return { next };
   // A string where a command starts is a value, not a program: $mode = "init"
   if (next === 'program' && /^["']/.test(word)) return { next: 'argument' };
@@ -620,7 +625,17 @@ function readWord(word: string, next: NextWord, beforeEquals: boolean): WordRead
   const program = word.replace(/["']/g, '');
   const name = path.win32.basename(program).toLowerCase().replace(/\.exe$/, '');
   if (START_PROCESS.has(name)) return { program, next: 'started' };
+  if (EXPRESSIONS.has(name)) return { program, next: 'expression' };
   return { program, next: SHELLS.has(name) ? 'shell' : 'argument' };
+}
+
+/** An Invoke-Expression parameter: -Command (-c) is followed by the text, or holds it: -Command:'net user' */
+function readExpressionParameter(word: string): WordReading {
+  const colon = word.indexOf(':');
+  if (!isCommandTextParameter(colon === -1 ? word : word.slice(0, colon))) return { next: 'expression' };
+  if (colon === -1) return { next: 'text' };
+  const value = word.slice(colon + 1);
+  return { text: /^["']/.test(value) ? unquoted(value) : value, next: 'argument' };
 }
 
 /** -Command, -c or a shorter -Com for PowerShell, /c or /k for cmd */
@@ -652,7 +667,8 @@ function readStartProcessParameter(word: string): WordReading {
 /** The text of each $(...) in a double-quoted word, brackets in it included: "state: $( (sc query) )" */
 function subexpressions(word: string): string[] {
   const texts: string[] = [];
-  for (let start = word.indexOf('$('); start !== -1; start = word.indexOf('$(', start + 2)) {
+  let start = word.indexOf('$(');
+  while (start !== -1) {
     let depth = 0;
     let end = start + 1;
     for (; end < word.length; end++) {
@@ -660,6 +676,8 @@ function subexpressions(word: string): string[] {
       else if (word[end] === ')' && --depth === 0) break;
     }
     texts.push(word.slice(start + 2, end));
+    // On from the end, so each character is scanned once: a $( nested inside is read in this text, as $ and (
+    start = word.indexOf('$(', end);
   }
   return texts;
 }
