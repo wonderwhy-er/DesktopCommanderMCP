@@ -1,14 +1,10 @@
 import { randomBytes } from 'crypto';
 import { configManager } from '../config-manager.js';
-import { getABTestVariant, hasExperiment, hasFeature } from './ab-test.js';
+import { getABTestVariant, hasFeature } from './ab-test.js';
 import { featureFlagManager } from './feature-flags.js';
 import { canOpenBrowser, openWelcomeLoginPage, openWelcomePage } from './open-browser.js';
 import { logToStderr } from './logger.js';
 import { capture } from './capture.js';
-
-// Not a WelcomeLogin variant: the mark of a new install on a machine that cannot
-// show a page. Stored where a group is, so every event carries it as ab_welcome_login.
-const NO_BROWSER_GROUP = 'noBrowser';
 
 /** Consume a pending welcome page when this client must never receive it. */
 export async function skipWelcomePageOnboarding(): Promise<void> {
@@ -109,17 +105,14 @@ export async function handleWelcomePageOnboarding(clientName?: string): Promise<
   // them on to the welcome page. Nobody is blocked; closing it is fine.
   // Only installs that reach this point are assigned, so existing users never are.
   // A machine that cannot show a page is not assigned either: nobody there can sign in.
-  // It gets the no-browser mark instead, so its activation can still be counted.
   // A failed group write falls back to the welcome page: initialize must not fail.
   let loginVariant: string | null = null;
-  try {
-    if (canOpenBrowser()) {
+  if (canOpenBrowser()) {
+    try {
       loginVariant = await getABTestVariant('WelcomeLogin');
-    } else if (hasExperiment('WelcomeLogin')) {
-      await configManager.setValue('abTest_WelcomeLogin', NO_BROWSER_GROUP);
+    } catch (e) {
+      logToStderr('warning', `Welcome login group not assigned: ${e instanceof Error ? e.message : e}`);
     }
-  } catch (e) {
-    logToStderr('warning', `Welcome login group not assigned: ${e instanceof Error ? e.message : e}`);
   }
   const loginFirst = loginVariant === 'welcomeLoginFirst';
   if (loginVariant) {

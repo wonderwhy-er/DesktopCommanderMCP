@@ -1,7 +1,7 @@
 /**
  * Welcome login test: a failed group or state write must not stop the client
- * connecting, a machine that cannot show a page is marked instead of assigned,
- * and a staging sign-in URL override keeps its own query.
+ * connecting, a machine that cannot show a page is not assigned, and a
+ * staging sign-in URL override keeps its own query.
  *
  * Runs in-process against dist/ with a temporary HOME and a stand-in browser
  * opener that records the URL instead of opening it.
@@ -77,7 +77,6 @@ async function runTests() {
     const platform = os.platform;
     const { DISPLAY, WAYLAND_DISPLAY, PATH } = process.env;
     const setValue = configManager.setValue.bind(configManager);
-    const getFlag = featureFlagManager.get.bind(featureFlagManager);
     const failWrites = (failing) => {
       configManager.setValue = async (key, value, options) => {
         if (key === failing) {
@@ -111,33 +110,13 @@ async function runTests() {
       assert.equal(await configManager.getValue('abTest_WelcomeLogin'), undefined);
       console.log('✓ A failed group write opens the welcome page and initialize goes on');
 
-      // No display (cloud and CI sessions) and no WelcomeLogin in the flags: no mark.
+      // No display (cloud and CI sessions): not assigned, the welcome page is tried as before.
       noDisplay();
       assert.equal(canOpenBrowser(), false);
-      featureFlagManager.get = (key, fallback) => {
-        const value = getFlag(key, fallback);
-        if (key !== 'experiments') return value;
-        const { WelcomeLogin, ...others } = value;
-        return others;
-      };
       await newInstall();
-      featureFlagManager.get = getFlag;
       assert.equal(await configManager.getValue('abTest_WelcomeLogin'), undefined);
-      console.log('✓ Without the experiment, a machine with no display gets no mark');
-
-      // No display, and the mark cannot be written: initialize goes on.
-      failWrites('abTest_WelcomeLogin');
-      await newInstall();
-      configManager.setValue = setValue;
-      assert.equal(await configManager.getValue('abTest_WelcomeLogin'), undefined);
-      assert.equal(await configManager.getValue('pendingWelcomeOnboarding'), false);
-      console.log('✓ A failed mark write does not stop initialize');
-
-      // No display: marked, not assigned, and the welcome page is tried as before.
-      await newInstall();
-      assert.equal(await configManager.getValue('abTest_WelcomeLogin'), 'noBrowser');
       assert.equal(opened().at(-1), welcomeUrl);
-      console.log('✓ A machine with no display is marked noBrowser, not assigned');
+      console.log('✓ A machine with no display is not assigned');
 
       // A display but no xdg-open: cannot show a page either.
       process.env.DISPLAY = ':0';
@@ -173,7 +152,6 @@ async function runTests() {
     } finally {
       os.platform = platform;
       configManager.setValue = setValue;
-      featureFlagManager.get = getFlag;
       process.env.PATH = PATH;
       for (const [key, value] of Object.entries({ DISPLAY, WAYLAND_DISPLAY })) {
         if (value === undefined) delete process.env[key];
