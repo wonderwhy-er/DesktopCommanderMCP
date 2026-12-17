@@ -11,9 +11,15 @@ calls. It emits `call_recovery_started` for each call it tries to recover. This 
 runs on readiness, without continuous polling. A confirmed `call_claimed` identifies
 the winning route as `mqtt`, `broadcast` or `recovery`. Join the events by `call_id`.
 The device emits `tool_call_completed` with `success`, `tool_error`, `timeout` or
-`exception` before writing the result. With MQTT off and a known origin, a successful
-terminal write emits `publish_from_device` with `result_saved`, `tool_error_saved`
-or `failure_saved`.
+`exception` before writing the result.
+
+With MQTT off and a known origin, each terminal write attempt emits
+`publish_from_device` with operation `result_write`. The device reports
+`result_saved`, `tool_error_saved` or `failure_saved` only when the database
+updates exactly one row. It reports `no_matching_row` for zero rows,
+`write_unconfirmed` for a missing or unexpected count, and `write_failed` for a
+database error. If the device then saves a failure message, the same `call_id`
+also gets `failure_saved`.
 
 This receiver accepts the three required identifiers plus the optional legacy
 `IS_MQTT_EXECUTION_ENABLED` boolean for compatibility with existing backend publishers.

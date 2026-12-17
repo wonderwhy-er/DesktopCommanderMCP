@@ -1,6 +1,6 @@
 import { createClient, SupabaseClient, Session, UserResponse, User, RealtimeChannel } from '@supabase/supabase-js';
 import { captureRemote } from '../utils/capture.js';
-import { observeTransport } from './transport-telemetry.js';
+import { observeTransport, type TransportOutcome } from './transport-telemetry.js';
 import { RealtimeHealthTelemetry } from './realtime-health-telemetry.js';
 import { rolloutManager } from './rollouts.js';
 import { VERSION } from '../version.js';
@@ -1206,6 +1206,19 @@ export class RemoteChannel {
         }
     }
 
+    // Both claim paths report the route only when the database returns the updated row.
+    private observeCallClaimed(callId: string, source: CallSource): void {
+        observeTransport({
+            stage: 'call_claimed',
+            operation: 'claim_call',
+            outcome: source,
+            claimedBy: source,
+            callId,
+            deviceId: this.deviceId,
+            userId: this.user?.id,
+        });
+    }
+
     /**
      * Handle a 'new_call' doorbell. It carries ids only; one conditional update
      * claims the row (pending -> executing) and returns it, and it is handed to
@@ -1263,16 +1276,7 @@ export class RemoteChannel {
 
         if (generation !== this.authGeneration || this.shuttingDown || this.sessionLost || this.handlingSignedOut) return;
         if (row) {
-            // Only a returned row confirms which route claimed the call.
-            observeTransport({
-                stage: 'call_claimed',
-                operation: 'claim_call',
-                outcome: source,
-                claimedBy: source,
-                callId,
-                deviceId: this.deviceId,
-                userId: this.user?.id,
-            });
+            this.observeCallClaimed(callId, source);
             // The server writes the user's rollouts into every call row; a row
             // without them (an older server) keeps what the device has.
             rolloutManager.update(row.metadata?.rollouts);
@@ -1311,6 +1315,7 @@ export class RemoteChannel {
             // expired rows using PostgreSQL time; its own claim does likewise.
             this.dispatchToolCall({
                 new: current,
+                source,
             });
         } else {
             // 'executing' reads the same whether our own claim committed with its
@@ -1556,15 +1561,10 @@ export class RemoteChannel {
     }
 
     /**
-     * Claim a call. True only when THIS update flipped the row pending ->
-     * executing, which is what makes dual delivery safe across processes.
-     * .eq('status','pending') makes it conditional; .select('id') makes the
-     * result observable. Expiry is checked using Postgres time, not the
-     * device clock. On a transient DB error it returns true (execute anyway),
-     * matching prior behaviour — so device.ts's in-memory guard is what
-     * actually guarantees exactly-once within a process.
+     * Return whether execution may proceed. On a database error the local
+     * duplicate guard still allows execution, but the claim is unconfirmed.
      */
-    async markCallExecuting(callId: string): Promise<boolean> {
+    async markCallExecuting(callId: string, source?: CallSource): Promise<boolean> {
         if (!this.client) throw new Error('Client not initialized');
         const { data, error } = await this.client
             .from('mcp_remote_calls')
@@ -1580,13 +1580,15 @@ export class RemoteChannel {
             return true; // preserve legacy behavior: execution proceeds despite the write error
         }
 
-        const claimed = !!data && data.length > 0;
-        if (claimed) {
-            console.debug('[DEBUG] Call marked executing:', callId);
-        } else {
+        if (!data?.length) {
             console.debug('[DEBUG] Call already claimed (duplicate delivery), skipping:', callId);
+            return false;
         }
-        return claimed;
+        if (source) {
+            this.observeCallClaimed(callId, source);
+        }
+        console.debug('[DEBUG] Call marked executing:', callId);
+        return true;
     }
 
     async updateCallResult(callId: string, status: string, result: any = null, errorMessage: string | null = null, originInstance?: string): Promise<void> {
@@ -1625,10 +1627,29 @@ export class RemoteChannel {
             userId: this.user?.id,
             timestampUtc: new Date().toISOString(),
         };
-        const { error } = await this.client
+        const { error, count } = await this.client
             .from('mcp_remote_calls')
-            .update(updateData)
+            .update(updateData, { count: 'exact' })
             .eq('id', callId);
+
+        const hasResultDoorbell = originInstance && (status === 'completed' || status === 'failed');
+        if (hasResultDoorbell && !rolloutManager.get('MQTT_TRANSPORT_ENABLED')) {
+            // Cleanup can delete the call before this write. Only one updated row confirms a save.
+            let outcome: TransportOutcome;
+            if (error) outcome = 'write_failed';
+            else if (count === 0) outcome = 'no_matching_row';
+            else if (count !== 1) outcome = 'write_unconfirmed';
+            else if (status === 'failed') outcome = 'failure_saved';
+            else outcome = result?.isError === true ? 'tool_error_saved' : 'result_saved';
+
+            observeTransport({
+                ...broadcastObservation,
+                stage: 'publish_from_device',
+                operation: 'result_write',
+                outcome,
+                transport: 'broadcast',
+            });
+        }
 
         if (error) {
             console.error('[DEBUG] Failed to update call result:', error.message);
@@ -1649,18 +1670,7 @@ export class RemoteChannel {
                 );
             }
         } else {
-            const hasResultDoorbell = originInstance && (status === 'completed' || status === 'failed');
-            const mqttEnabled = rolloutManager.get('MQTT_TRANSPORT_ENABLED');
-            console.debug('[DEBUG] Call result updated successfully:', callId);
-            if (hasResultDoorbell && !mqttEnabled) {
-                observeTransport({
-                    ...broadcastObservation,
-                    stage: 'publish_from_device',
-                    operation: 'result_write',
-                    outcome: status === 'failed' ? 'failure_saved' : result?.isError === true ? 'tool_error_saved' : 'result_saved',
-                    transport: 'broadcast',
-                });
-            }
+            console.debug('[DEBUG] Call result update:', callId, 'rows updated:', count);
         }
     }
 

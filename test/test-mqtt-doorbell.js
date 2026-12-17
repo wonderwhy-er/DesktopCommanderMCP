@@ -93,7 +93,7 @@ let pendingReceiver;
 let malformed = 0;
 const bell = id => ({ call_id: id, user_id: 'owner', device_id: 'device' });
 
-function fixture() {
+function fixture({ failClaims = 0 } = {}) {
     const rows = new Map();
     const operations = [];
     const capabilities = [];
@@ -106,11 +106,10 @@ function fixture() {
         client: { from(table) {
             const filters = {};
             let update;
-            let selected = false;
-            let claimed = false;
+            let selected;
             const query = {
                 update(value) { update = value; return query; },
-                select() { selected = true; return query; },
+                select(columns) { selected = columns; return query; },
                 eq(key, value) { filters[key] = value; return query; },
                 gt(key, value) { assert.equal(key, 'timeout_at'); assert.equal(value, 'now'); return query; },
                 order() { return query; },
@@ -128,11 +127,16 @@ function fixture() {
                         }
                         const row = rows.get(filters.id);
                         if (update?.status === 'executing') {
-                            assert.equal(filters.device_id, 'device');
+                            if (selected !== 'id') assert.equal(filters.device_id, 'device');
                             assert.equal(filters.status, 'pending');
-                            claimed = !!row && row.status === 'pending' && row.device_id === filters.device_id && Date.parse(row.timeout_at) > Date.now();
-                            if (claimed) Object.assign(row, update);
-                            return { data: claimed ? [{ ...row }] : [], error: null };
+                            if (failClaims > 0) {
+                                failClaims--;
+                                return { data: null, error: { message: 'claim unavailable' } };
+                            }
+                            const claimed = row && row.status === 'pending' && row.device_id === 'device' && Date.parse(row.timeout_at) > Date.now();
+                            if (!claimed) return { data: [], error: null };
+                            Object.assign(row, update);
+                            return { data: [selected === 'id' ? { id: row.id } : { ...row }], error: null };
                         }
                         if (row && update) Object.assign(row, update);
                         return { data: selected ? row : null, error: null };
@@ -214,7 +218,34 @@ try {
         assert.equal(claim.params.outcome, claim.params.claimed_by);
     }
 
+    // Fail all three initial claims. The read-back finds the call still pending.
+    for (const source of ['recovery', 'broadcast', 'mqtt']) {
+        setExecution(source === 'mqtt');
+        const fallback = fixture({ failClaims: 3 });
+        fallback.channel.sleep = async () => {};
+        const id = `fallback-${source}`;
+        fallback.add(id);
+        if (source === 'recovery') await fallback.channel.recoverPendingCalls();
+        if (source === 'broadcast') await fallback.channel.onBroadcastDoorbell(bell(id));
+        if (source === 'mqtt') await fallback.channel.onMqttDoorbell(bell(id));
+        await until(() => events.some(event => event.params.call_id === id && event.name === 'tool_call_completed'));
+        assert.deepEqual(fallback.executed, [{ id }]);
+        assert.deepEqual(claims(id), [source], 'the fallback claim must retain the original route');
+        const claim = events.find(event => event.params.call_id === id && event.name === 'call_claimed');
+        assert.equal(claim.params.outcome, source);
+        assert.equal(claim.params.operation, 'claim_call');
+    }
+
     setExecution(true);
+
+    // If even the fallback write fails, the device still executes without a confirmed claim.
+    const unconfirmed = fixture({ failClaims: Infinity });
+    unconfirmed.channel.sleep = async () => {};
+    unconfirmed.add('unconfirmed');
+    await unconfirmed.channel.onMqttDoorbell(bell('unconfirmed'));
+    await until(() => events.some(event => event.params.call_id === 'unconfirmed' && event.name === 'tool_call_completed'));
+    assert.deepEqual(unconfirmed.executed, [{ id: 'unconfirmed' }]);
+    assert.deepEqual(claims('unconfirmed'), []);
 
     f.add('old-metadata', 'mqtt_v1');
     await send(bell('old-metadata'));
