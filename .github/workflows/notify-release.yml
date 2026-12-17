@@ -41,7 +41,7 @@ jobs:
           const lines = [];
           const links = [];
           if (failedJob) {
-            const alpha = ['test_alpha', 'publish_alpha'].includes(failedJob);
+            const alpha = ['cut_alpha', 'test_alpha', 'publish_alpha'].includes(failedJob);
             if (!alpha && !['prepare', 'publish_npm', 'publish'].includes(failedJob)) {
               console.log('::warning::Unexpected release job. Skipping Slack notification.');
               process.exit(0);
