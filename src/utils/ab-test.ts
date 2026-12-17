@@ -124,6 +124,13 @@ export async function getABTestVariant(experimentName: string): Promise<string |
 }
 
 /**
+ * Whether the flags define an experiment with at least one variant.
+ */
+export function hasExperiment(experimentName: string): boolean {
+  return !!getExperiments()[experimentName]?.variants.length;
+}
+
+/**
  * Check if a feature (variant name) is enabled for current user
  */
 export async function hasFeature(featureName: string): Promise<boolean> {

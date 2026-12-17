@@ -1,10 +1,14 @@
 import { randomBytes } from 'crypto';
 import { configManager } from '../config-manager.js';
-import { getABTestVariant, hasFeature } from './ab-test.js';
+import { getABTestVariant, hasExperiment, hasFeature } from './ab-test.js';
 import { featureFlagManager } from './feature-flags.js';
 import { canOpenBrowser, openWelcomeLoginPage, openWelcomePage } from './open-browser.js';
 import { logToStderr } from './logger.js';
 import { capture } from './capture.js';
+
+// Not a WelcomeLogin variant: the mark of a new install on a machine that cannot
+// show a page. Stored where a group is, so every event carries it as ab_welcome_login.
+const NO_BROWSER_GROUP = 'noBrowser';
 
 /** Consume a pending welcome page when this client must never receive it. */
 export async function skipWelcomePageOnboarding(): Promise<void> {
@@ -105,14 +109,17 @@ export async function handleWelcomePageOnboarding(clientName?: string): Promise<
   // them on to the welcome page. Nobody is blocked; closing it is fine.
   // Only installs that reach this point are assigned, so existing users never are.
   // A machine that cannot show a page is not assigned either: nobody there can sign in.
+  // It gets the no-browser mark instead, so its activation can still be counted.
   // A failed group write falls back to the welcome page: initialize must not fail.
   let loginVariant: string | null = null;
-  if (canOpenBrowser()) {
-    try {
+  try {
+    if (canOpenBrowser()) {
       loginVariant = await getABTestVariant('WelcomeLogin');
-    } catch (e) {
-      logToStderr('warning', `Welcome login group not assigned: ${e instanceof Error ? e.message : e}`);
+    } else if (hasExperiment('WelcomeLogin')) {
+      await configManager.setValue('abTest_WelcomeLogin', NO_BROWSER_GROUP);
     }
+  } catch (e) {
+    logToStderr('warning', `Welcome login group not assigned: ${e instanceof Error ? e.message : e}`);
   }
   const loginFirst = loginVariant === 'welcomeLoginFirst';
   if (loginVariant) {
@@ -128,14 +135,25 @@ export async function handleWelcomePageOnboarding(clientName?: string): Promise<
     } else {
       await openWelcomePage(clientName);
     }
-    await configManager.setValue('sawOnboardingPage', true);
-    await configManager.setValue('pendingWelcomeOnboarding', false);
-    capture('server_welcome_page_opened', { success: true, login_first: loginFirst, login_code: loginCode });
-    logToStderr('info', loginFirst ? 'Sign-in page opened' : 'Welcome page opened');
   } catch (e) {
     // Still clear the pending flag even on failure - don't retry forever
     await configManager.setValue('pendingWelcomeOnboarding', false);
     capture('server_welcome_page_opened', { success: false, login_first: loginFirst, error: e instanceof Error ? e.message : String(e) });
     logToStderr('warning', `Failed to open ${loginFirst ? 'sign-in' : 'welcome'} page: ${e instanceof Error ? e.message : e}`);
+    return;
+  }
+
+  // The page is open. Its event goes out even when a state write fails, or a
+  // sign-in from that page would have no install to be counted for.
+  try {
+    await configManager.setValue('sawOnboardingPage', true);
+    await configManager.setValue('pendingWelcomeOnboarding', false);
+    logToStderr('info', loginFirst ? 'Sign-in page opened' : 'Welcome page opened');
+  } catch (e) {
+    logToStderr('warning', `Welcome page state not saved: ${e instanceof Error ? e.message : e}`);
+    // Still clear the pending flag even on failure - don't retry forever
+    await configManager.setValue('pendingWelcomeOnboarding', false);
+  } finally {
+    capture('server_welcome_page_opened', { success: true, login_first: loginFirst, login_code: loginCode });
   }
 }
