@@ -69,6 +69,7 @@ import { getUsageStats } from './tools/usage.js';
 import { giveFeedbackToDesktopCommander } from './tools/feedback.js';
 import { trackToolCall } from './utils/trackTools.js';
 import { usageTracker } from './utils/usageTracker.js';
+import { countLocalToolCall } from './utils/monthly-usage.js';
 import { processDockerPrompt } from './utils/dockerPrompt.js';
 import { toolHistory } from './utils/toolHistory.js';
 import { handleWelcomePageOnboarding, skipWelcomePageOnboarding } from './utils/welcome-onboarding.js';
@@ -1459,6 +1460,12 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         // Track success or failure based on result
         if (name === 'track_ui_event') {
             return result;
+        }
+
+        // Monthly count of local calls. Every call through Remote reaches a DC started
+        // by `desktop-commander remote`, which sets DC_REMOTE_DEVICE; Remote counts those
+        if (process.env.DC_REMOTE_DEVICE !== 'true') {
+            void countLocalToolCall(name, currentClient.name);
         }
 
         if (result.isError) {
