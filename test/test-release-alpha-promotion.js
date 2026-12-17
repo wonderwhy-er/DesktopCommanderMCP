@@ -139,6 +139,52 @@ test('alpha CLI builds locally and sends the test choice with the tagged commit'
     }
 });
 
+test('Run workflow pushes one alpha and reuses its exact commit on retry', {
+    skip: process.platform === 'win32', // The release job runs Bash on Ubuntu.
+}, (t) => {
+    const { tmp, git } = releaseFixture(t, 'feature/alpha');
+    const script = path.join(root, '.github/scripts/cut-alpha.sh');
+
+    mkdirSync(path.join(tmp, 'scripts'));
+    for (const file of ['publish-release.cjs', 'release-version.cjs', 'sync-version.js']) {
+        copyFileSync(path.join(root, 'scripts', file), path.join(tmp, 'scripts', file));
+    }
+    const pkg = json(path.join(tmp, 'package.json'));
+    pkg.type = 'module';
+    pkg.scripts['release:alpha'] = 'node scripts/publish-release.cjs --alpha';
+    writeFileSync(path.join(tmp, 'package.json'), JSON.stringify(pkg));
+    sync(tmp);
+    git('add', '.');
+    git('commit', '-m', 'Prepare dispatch fixture');
+    const base = git('rev-parse', 'HEAD');
+    const output = path.join(tmp, '.git', 'output');
+    const run = (attempt, skip) => {
+        writeFileSync(output, '');
+        execFileSync('bash', [script], {
+            cwd: tmp, stdio: 'pipe', encoding: 'utf8',
+            env: {
+                ...process.env, GIT_ALLOW_PROTOCOL: 'file', npm_config_offline: 'true',
+                GITHUB_SHA: base, GITHUB_RUN_ATTEMPT: attempt, GITHUB_OUTPUT: output, SKIP_TESTS: skip,
+            },
+        });
+        return readFileSync(output, 'utf8');
+    };
+
+    const result = run('1', 'false');
+    const sha = git('rev-parse', 'HEAD');
+    const tag = 'alpha-v.0.3.7-alpha.0';
+    assert.equal(result, `tag=${tag}\nsha=${sha}\n`);
+    assert.equal(git('rev-parse', 'HEAD^'), base);
+    for (const ref of ['refs/heads/feature/alpha', `refs/tags/${tag}`]) {
+        assert.equal(git('ls-remote', 'origin', ref), `${sha}\t${ref}`);
+    }
+    git('checkout', '--detach', base);
+    git('tag', '-d', tag);
+    assert.throws(() => run('2', 'true'), error => error.stdout.includes('different parent or test choice'));
+    assert.equal(run('2', 'false'), result);
+    assert.equal(git('ls-remote', '--tags', 'origin'), `${sha}\trefs/tags/${tag}`);
+});
+
 test('alpha patch promotion synchronizes npm, server, lockfile, TS and MCPB manifest', () => {
     const tmp = fixture('0.3.2-alpha.3');
     try {
