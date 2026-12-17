@@ -74,16 +74,17 @@ export async function openWelcomePage(clientName?: string): Promise<void> {
  */
 export async function openWelcomeLoginPage(clientName: string | undefined, code: string): Promise<void> {
   const url = new URL(process.env.DC_LOCAL_LOGIN_URL || 'https://auth.desktopcommander.app/');
-  url.searchParams.set('local_login', welcomeLoginValue(clientName, code));
+  url.searchParams.set('local_login', welcomeLoginName(clientName));
+  // The one-time code that marks this install's sign-in goes after '#': the
+  // browser never sends that part to a server, so it reaches no server log.
+  url.hash = `local_login_code=${code}`;
   await openBrowser(url.toString());
 }
 
 /**
- * What the sign-in page is told: the client name, then a one-time code that
- * marks this install's sign-in. The page passes on a plain name of up to 64
- * characters only, so other characters become '-' and a long name is cut.
+ * The client name the sign-in page is told. The page passes on a plain name of
+ * up to 64 characters only, so other characters become '-' and a long name is cut.
  */
-export function welcomeLoginValue(clientName: string | undefined, code: string): string {
-  const name = (clientName || 'unknown').replace(/[^a-zA-Z0-9._ -]/g, '-').slice(0, 63 - code.length);
-  return `${name}.${code}`;
+export function welcomeLoginName(clientName: string | undefined): string {
+  return (clientName || 'unknown').replace(/[^a-zA-Z0-9._ -]/g, '-').slice(0, 64);
 }

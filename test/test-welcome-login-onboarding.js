@@ -69,7 +69,7 @@ async function runTests() {
     const { configManager } = await import('../dist/config-manager.js');
     const { featureFlagManager } = await import('../dist/utils/feature-flags.js');
     const { handleWelcomePageOnboarding } = await import('../dist/utils/welcome-onboarding.js');
-    const { canOpenBrowser, openWelcomeLoginPage, welcomeLoginValue } = await import('../dist/utils/open-browser.js');
+    const { canOpenBrowser, openWelcomeLoginPage, welcomeLoginName } = await import('../dist/utils/open-browser.js');
     await featureFlagManager.initialize();
 
     // A new install about to open its page, on Linux with a display: the stand-in
@@ -129,7 +129,7 @@ async function runTests() {
       assert.equal(canOpenBrowser(), true);
       await newInstall();
       assert.equal(await configManager.getValue('abTest_WelcomeLogin'), 'welcomeLoginFirst');
-      assert.match(opened().at(-1), /^https:\/\/auth\.desktopcommander\.app\/\?local_login=claude-code\.[0-9a-f]{12}$/);
+      assert.match(opened().at(-1), /^https:\/\/auth\.desktopcommander\.app\/\?local_login=claude-code#local_login_code=[0-9a-f]{12}$/);
       console.log('✓ A machine that can show a page is assigned, and its sign-in link carries a one-time code');
 
       // The page opens but its state cannot be saved: initialize goes on, no retry is left.
@@ -164,16 +164,17 @@ async function runTests() {
     await openWelcomeLoginPage('claude-code', '0123456789ab');
     const url = new URL(opened().at(-1));
     assert.equal(url.searchParams.get('env'), 'stg');
-    assert.equal(url.searchParams.get('local_login'), 'claude-code.0123456789ab');
+    assert.equal(url.searchParams.get('local_login'), 'claude-code');
+    assert.equal(url.hash, '#local_login_code=0123456789ab');
     console.log('✓ A sign-in URL override keeps its own query');
 
     // The sign-in page passes on a plain name of up to 64 characters only.
-    assert.equal(welcomeLoginValue(undefined, '0123456789ab'), 'unknown.0123456789ab');
-    assert.equal(welcomeLoginValue('Cherry Studio', '0123456789ab'), 'Cherry Studio.0123456789ab');
-    const plugin = welcomeLoginValue('local-agent-mode-plugin:8d52a3a6-3a2d-4a54-8d1d-e08585a97642:desktop-commander', '0123456789ab');
+    assert.equal(welcomeLoginName(undefined), 'unknown');
+    assert.equal(welcomeLoginName('Cherry Studio'), 'Cherry Studio');
+    const plugin = welcomeLoginName('local-agent-mode-plugin:8d52a3a6-3a2d-4a54-8d1d-e08585a97642:desktop-commander');
     assert.match(plugin, /^[a-zA-Z0-9._ -]{1,64}$/);
-    assert.equal(plugin, 'local-agent-mode-plugin-8d52a3a6-3a2d-4a54-8d1d-e08.0123456789ab');
-    console.log('✓ The value sent to the sign-in page is always a plain name that ends with the code');
+    assert.equal(plugin, 'local-agent-mode-plugin-8d52a3a6-3a2d-4a54-8d1d-e08585a97642-des');
+    console.log('✓ The name sent to the sign-in page is always a plain name');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
