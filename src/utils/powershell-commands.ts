@@ -554,60 +554,91 @@ export function runningPowerShellHelpers(): number[] {
 
 /** After one of these the next word is a program: a statement or pipeline break, the call operator &, a group */
 const PROGRAM_STARTS = new Set([';', '|', '&', '(', '{', '\n', '\r']);
-/** A word ends at one of these too, but the next word is the same kind as the one before */
-const WORD_ENDS = /[\s)}<>=]/;
+/** A word ends at one of these too, but the next word is the same kind as the one before. = is a word itself. */
+const WORD_ENDS = /[\s)}<>]/;
 /** Start-Process and its aliases: -FilePath, or the first word that isn't a parameter or its value, is a program */
 const START_PROCESS = new Set(['start-process', 'start', 'saps']);
 /** Start-Process's parameters that take no value, with their aliases; the rest are followed by their value */
 const START_PROCESS_SWITCHES = new Set(['wait', 'nonewwindow', 'nnw', 'passthru', 'loaduserprofile', 'lup',
   'usenewenvironment', 'whatif', 'wi', 'confirm', 'cf', 'verbose', 'vb', 'debug', 'db']);
+/** Shells whose -Command (-c), or /c (/k) for cmd, is followed by a command text: powershell -Command "sc query" */
+const SHELLS = new Set(['powershell', 'pwsh', 'cmd']);
 
 /**
- * What the next word of a command is: a program, a program even when quoted (after &, . or -FilePath), what
- * Start-Process starts unless it's a parameter, a Start-Process parameter's value, or an argument
+ * What the next word of a command is:
+ * - program: a program, unless it's a value ("init") or assigned to ($out =, a hashtable's key =)
+ * - call: a program even when quoted (after &, . or -FilePath)
+ * - started, value: what Start-Process starts unless it's a parameter; a Start-Process parameter's value
+ * - shell, text: a shell's parameter, until -Command or /c; the command text after it
+ * - argument
  */
-type NextWord = 'program' | 'call' | 'started' | 'value' | 'argument';
+type NextWord = 'program' | 'call' | 'started' | 'value' | 'shell' | 'text' | 'argument';
+
+/** One word as guessPowerShellPrograms reads it: the program it names, a command text in it, the next word's kind */
+interface WordReading {
+  program?: string;
+  text?: string;
+  next: NextWord;
+}
 
 /**
  * The programs a PowerShell command runs, read without PowerShell, for when the helper fails: the first word of
  * each statement, pipeline stage, group and script block, the word after & and ., what Start-Process starts
- * (positional or -FilePath), and the same inside "$(...)". A $variable before it is skipped ($out = sc query).
- * An argument is never a program (git init, cd C:\repos\net), so a program another program starts is missed
- * (cmd /c sc).
+ * (positional or -FilePath), and the same inside "$(...)" and a shell's -Command or /c text. A $variable or a
+ * hashtable key before = is skipped ($out = sc query, @{ format = 'json' }). An argument is never a program
+ * (git init, cd C:\repos\net), so a program another program starts in other ways is missed (bash -c "sudo ls").
  */
 export function guessPowerShellPrograms(command: string): string[] {
   const programs: string[] = [];
+  const words = commandWords(command);
   let next: NextWord = 'program';
-  for (const word of commandWords(command)) {
+  for (let at = 0; at < words.length; at++) {
+    const word = words[at];
     if (word.startsWith('"')) {
       for (const inner of subexpressions(word)) programs.push(...guessPowerShellPrograms(inner));
     }
-    const read = readWord(word, next);
+    const read = readWord(word, next, words[at + 1] === '=');
     if (read.program !== undefined) programs.push(read.program);
+    if (read.text !== undefined) programs.push(...guessPowerShellPrograms(read.text));
     next = read.next;
   }
   return programs;
 }
 
-/** One word of guessPowerShellPrograms: the program it names, if any, and what the word after it is */
-function readWord(word: string, next: NextWord): { program?: string; next: NextWord } {
+/** One word of guessPowerShellPrograms, given the kind it is and whether = follows it */
+function readWord(word: string, next: NextWord, beforeEquals: boolean): WordReading {
   if (PROGRAM_STARTS.has(word)) return { next: word === '&' ? 'call' : 'program' };
-  if (next === 'argument') return { next };
+  if (next === 'argument' || word === '=') return { next };
   if (next === 'value') return { next: 'started' };
   if (next === 'started' && word.startsWith('-')) return readStartProcessParameter(word);
-  if (next === 'program' && word.startsWith('$')) return { next };
+  if (next === 'shell') return { next: isCommandTextParameter(word) ? 'text' : 'shell' };
+  if (next === 'text' && /^["']/.test(word)) return { text: unquoted(word), next: 'argument' };
+  if (next === 'program' && (word.startsWith('$') || beforeEquals)) return { next };
   // A string where a command starts is a value, not a program: $mode = "init"
   if (next === 'program' && /^["']/.test(word)) return { next: 'argument' };
   if (word === '.') return { next: 'call' };
   const program = word.replace(/["']/g, '');
-  return { program, next: START_PROCESS.has(program.toLowerCase()) ? 'started' : 'argument' };
+  const name = path.win32.basename(program).toLowerCase().replace(/\.exe$/, '');
+  if (START_PROCESS.has(name)) return { program, next: 'started' };
+  return { program, next: SHELLS.has(name) ? 'shell' : 'argument' };
+}
+
+/** -Command, -c or a shorter -Com for PowerShell, /c or /k for cmd */
+function isCommandTextParameter(word: string): boolean {
+  const lower = word.toLowerCase();
+  return lower === '/c' || lower === '/k' || (lower.length >= 2 && '-command'.startsWith(lower));
+}
+
+/** A quoted word's text, without its quotes */
+function unquoted(word: string): string {
+  return word.length > 1 && word.endsWith(word[0]) ? word.slice(1, -1) : word.slice(1);
 }
 
 /**
  * A Start-Process parameter: -FilePath (or -PSPath, -Path) names the program, then or in -FilePath:sc; a switch
  * is followed by the next parameter or the program; any other parameter by its value (-WorkingDirectory C:\x)
  */
-function readStartProcessParameter(word: string): { program?: string; next: NextWord } {
+function readStartProcessParameter(word: string): WordReading {
   const colon = word.indexOf(':');
   const name = word.slice(1, colon === -1 ? undefined : colon).toLowerCase();
   const filePath = name !== '' && ('filepath'.startsWith(name) || name === 'pspath' || name === 'path');
@@ -634,19 +665,27 @@ function subexpressions(word: string): string[] {
 }
 
 /**
- * A command's words and the PROGRAM_STARTS between them. A quoted word keeps its quotes, a backtick escapes the
- * next character, and a comment is skipped.
+ * A command's words, with the PROGRAM_STARTS and each = between them. A quoted word keeps its quotes, a backtick
+ * escapes the next character, and a comment is skipped.
  */
 function commandWords(command: string): string[] {
   const words: string[] = [];
   let word = '';
   let quote = '';
+  const endWord = () => {
+    if (word !== '') words.push(word);
+    word = '';
+  };
   for (let at = 0; at < command.length; at++) {
     const char = command[at];
-    if (quote === '' && (PROGRAM_STARTS.has(char) || WORD_ENDS.test(char))) {
-      if (word !== '') words.push(word);
-      word = '';
-      if (PROGRAM_STARTS.has(char)) words.push(char);
+    if (quote === '' && command.startsWith('<#', at)) {
+      // A block comment, to its #>: "<# note #> net user" runs net
+      endWord();
+      const end = command.indexOf('#>', at + 2);
+      at = end === -1 ? command.length : end + 1;
+    } else if (quote === '' && (PROGRAM_STARTS.has(char) || char === '=' || WORD_ENDS.test(char))) {
+      endWord();
+      if (PROGRAM_STARTS.has(char) || char === '=') words.push(char);
     } else if (char === '`' && quote !== "'") {
       word += command.slice(at, at + 2);
       at++;
@@ -660,6 +699,6 @@ function commandWords(command: string): string[] {
       word += char;
     }
   }
-  if (word !== '') words.push(word);
+  endWord();
   return words;
 }

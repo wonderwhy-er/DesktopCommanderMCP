@@ -70,6 +70,11 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
       'Write-Output "state: $(sc query)"',
       'Write-Output "state: $( (sc query) )"',
       'Write-Output start\nsc query',
+      '<# note #> sc query',
+      'powershell -NoProfile -ExecutionPolicy Bypass -Command "Write-Output a; sc create X"',
+      "pwsh -c 'sc query'",
+      'cmd /c sc create X',
+      'cmd.exe /c "sc query"',
     ]) {
       assert.deepEqual(await commandManager.checkCommand(command, pwsh), { verdict: 'blocked', name: 'sc' }, command);
     }
@@ -80,6 +85,11 @@ describe('a failed PowerShell helper falls back to a name search', { skip: skipR
       'git commit -m "init project"', 'npm run format', 'dotnet format', 'git init', 'cd C:\\repos\\net',
       'curl https://x.com/api/init', 'Write-Output "done; format next"', '$mode = "init"',
       '# stop the service (net)\nWrite-Output scanner sudoku',
+      '<# format the disk #> Write-Output hi',
+      "@{ format = 'json' }",
+      "[pscustomobject]@{ Name='a'; Init=1 }",
+      "$versions = @{ net = '4.8' }",
+      'powershell -NoProfile -File C:\\scripts\\init.ps1',
     ]) {
       assert.equal((await commandManager.checkCommand(command, pwsh)).verdict, 'allowed', command);
     }
