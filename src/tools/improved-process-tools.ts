@@ -159,7 +159,8 @@ export async function startReviewedProcess(args: unknown, reviewedRules: Readonl
 /**
  * Remote device only: the Remote server marks a call review_once only after the user
  * pressed Run once in its review panel. The command runs once with only the blocklist
- * rules it matches skipped; anything the check cannot read stays refused as usual.
+ * rules it matches skipped. A program the check can't see runs as in a normal call;
+ * a command the check can't read stays refused as usual.
  */
 export async function startRemoteReviewedProcess(args: unknown): Promise<ServerResult> {
   const parsed = StartProcessArgsSchema.safeParse(args);
@@ -190,7 +191,8 @@ async function startProcessInternal(args: unknown, maxWaitMs: number, reviewedRu
   const checkStarted = performance.now();
   const check = await commandManager.checkCommandDetailed(parsed.data.command, shellUsed, {}, reviewedRules);
   captureCommandCheckOutcome(parsed.data.command, shellUsed, check, performance.now() - checkStarted, executionLane);
-  if (reviewedRules && check.verdict !== 'allowed') {
+  // Same as a normal call: only a blocked or unreadable command is refused.
+  if (reviewedRules && commandManager.isRefused(check)) {
     return { isError: true, content: [{ type: 'text', text: 'Command did not pass the approved policy recheck. Nothing ran.' }] };
   }
   if (commandManager.isRefused(check)) {
