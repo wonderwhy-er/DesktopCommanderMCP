@@ -1,6 +1,6 @@
 import { createClient, SupabaseClient, Session, UserResponse, User, RealtimeChannel } from '@supabase/supabase-js';
 import { captureRemote } from '../utils/capture.js';
-import { observeTransport } from './transport-telemetry.js';
+import { observeTransport, type TransportOutcome } from './transport-telemetry.js';
 import { RealtimeHealthTelemetry } from './realtime-health-telemetry.js';
 import { rolloutManager } from './rollouts.js';
 import { VERSION } from '../version.js';
@@ -1625,10 +1625,29 @@ export class RemoteChannel {
             userId: this.user?.id,
             timestampUtc: new Date().toISOString(),
         };
-        const { error } = await this.client
+        const { error, count } = await this.client
             .from('mcp_remote_calls')
-            .update(updateData)
+            .update(updateData, { count: 'exact' })
             .eq('id', callId);
+
+        const hasResultDoorbell = originInstance && (status === 'completed' || status === 'failed');
+        if (hasResultDoorbell && !rolloutManager.get('MQTT_TRANSPORT_ENABLED')) {
+            // Cleanup can delete the call before this write. Only one updated row confirms a save.
+            let outcome: TransportOutcome;
+            if (error) outcome = 'write_failed';
+            else if (count === 0) outcome = 'no_matching_row';
+            else if (count !== 1) outcome = 'write_unconfirmed';
+            else if (status === 'failed') outcome = 'failure_saved';
+            else outcome = result?.isError === true ? 'tool_error_saved' : 'result_saved';
+
+            observeTransport({
+                ...broadcastObservation,
+                stage: 'publish_from_device',
+                operation: 'result_write',
+                outcome,
+                transport: 'broadcast',
+            });
+        }
 
         if (error) {
             console.error('[DEBUG] Failed to update call result:', error.message);
@@ -1649,18 +1668,7 @@ export class RemoteChannel {
                 );
             }
         } else {
-            const hasResultDoorbell = originInstance && (status === 'completed' || status === 'failed');
-            const mqttEnabled = rolloutManager.get('MQTT_TRANSPORT_ENABLED');
-            console.debug('[DEBUG] Call result updated successfully:', callId);
-            if (hasResultDoorbell && !mqttEnabled) {
-                observeTransport({
-                    ...broadcastObservation,
-                    stage: 'publish_from_device',
-                    operation: 'result_write',
-                    outcome: status === 'failed' ? 'failure_saved' : result?.isError === true ? 'tool_error_saved' : 'result_saved',
-                    transport: 'broadcast',
-                });
-            }
+            console.debug('[DEBUG] Call result update:', callId, 'rows updated:', count);
         }
     }
 

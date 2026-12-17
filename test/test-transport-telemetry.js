@@ -162,13 +162,19 @@ try {
     }
 
     const writes = [];
-    channel.client = { from: () => ({ update: () => ({ eq: async (_, id) => {
-        writes.push({ id, time: Date.now() });
+    channel.client = { from: () => ({ update: ({ status }, options) => ({ eq: async (_, id) => {
+        assert.equal(options?.count, 'exact');
+        writes.push({ id, status, time: Date.now() });
         if (id === 'broadcast') {
             channel.deviceId = 'new-device';
             channel._user = { id: 'new-user' };
         }
-        return { error: id === 'write-error' ? { message: 'write failed' } : null };
+        if (id === 'write-error' || (id === 'fallback' && status === 'completed')) {
+            return { error: { message: 'private error text' }, count: null };
+        }
+        if (id === 'missing') return { error: null, count: 0 };
+        if (id === 'unconfirmed') return { error: null, count: null };
+        return { error: null, count: 1 };
     } }) }) };
     rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true });
     await channel.updateCallResult('mqtt', 'completed', {}, null, 'backend');
@@ -176,17 +182,32 @@ try {
     await channel.updateCallResult('no-origin', 'completed', {});
     await channel.updateCallResult('nonterminal', 'executing', null, null, 'backend');
     await channel.updateCallResult('write-error', 'failed', null, 'fixture error', 'backend');
+    await channel.updateCallResult('missing', 'completed', {}, null, 'backend');
+    await channel.updateCallResult('unconfirmed', 'completed', {}, null, 'backend');
+    await channel.updateCallResult('fallback', 'completed', {}, null, 'backend');
     await channel.updateCallResult('failed-result', 'failed', null, 'private error text', 'backend');
     await channel.updateCallResult('tool-error', 'completed', { isError: true }, null, 'backend');
     await channel.updateCallResult('broadcast', 'completed', {}, null, 'backend');
-    await waitUntil(() => sent.filter(body => body.events[0].name === 'publish_from_device').length === 3, 3000, 'Broadcast result telemetry');
-    const publications = sent.flatMap(body => body.events).filter(event => event.name === 'publish_from_device');
-    assert.deepEqual(publications.map(({ params }) => [params.call_id, params.outcome]).sort(),
-        [['broadcast', 'result_saved'], ['failed-result', 'failure_saved'], ['tool-error', 'tool_error_saved']]);
-    for (const event of publications) {
+    const expected = [
+        ['broadcast', 'result_saved'],
+        ['failed-result', 'failure_saved'],
+        ['fallback', 'failure_saved'],
+        ['fallback', 'write_failed'],
+        ['missing', 'no_matching_row'],
+        ['tool-error', 'tool_error_saved'],
+        ['unconfirmed', 'write_unconfirmed'],
+        ['write-error', 'write_failed'],
+    ];
+    const publications = () => sent.flatMap(body => body.events).filter(event => event.name === 'publish_from_device');
+    await waitUntil(() => publications().length >= expected.length, 3000, 'Broadcast result telemetry');
+    assert.deepEqual(publications().map(({ params }) => [params.call_id, params.outcome]).sort(), expected);
+    assert.deepEqual(writes.filter(write => write.id === 'fallback').map(write => write.status), ['completed', 'failed']);
+    for (const event of publications()) {
         assert.equal(event.params.transport, 'broadcast');
         assert.equal(event.params.operation, 'result_write');
-        assert.ok(Date.parse(event.params.timestamp_utc) <= writes.find(write => write.id === event.params.call_id).time);
+        const attempts = writes.filter(write => write.id === event.params.call_id);
+        const write = event.params.outcome === 'failure_saved' ? attempts.at(-1) : attempts[0];
+        assert.ok(Date.parse(event.params.timestamp_utc) <= write.time);
         assert.equal(event.params.device_id, 'device-1');
         assert.equal(sent.find(body => body.events[0] === event).user_id, 'user-1');
         assert.doesNotMatch(JSON.stringify(event), /private error text/);

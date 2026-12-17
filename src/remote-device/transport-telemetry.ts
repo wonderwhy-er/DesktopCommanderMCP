@@ -9,7 +9,10 @@ const OUTCOMES = [
     'mqtt', 'broadcast', 'recovery',
     'success', 'tool_error', 'exception', 'timeout',
     'result_saved', 'tool_error_saved', 'failure_saved',
+    'write_failed', 'no_matching_row', 'write_unconfirmed',
 ] as const;
+
+export type TransportOutcome = typeof OUTCOMES[number];
 
 type TransportObservation = {
     stage: string;
@@ -18,7 +21,7 @@ type TransportObservation = {
     deviceId: string | null | undefined;
     userId: string | undefined;
     transport?: 'broadcast' | 'mqtt';
-    outcome?: typeof OUTCOMES[number];
+    outcome?: TransportOutcome;
     timestampUtc?: string;
     toolName?: string;
     operation?: string;
