@@ -130,23 +130,9 @@ what's missing. For a stable release that needs a workflow fix, land the fix on
 ## Alpha releases
 
 Before the first alpha, check the [npm setup](#one-time-setup-repository-admin)
-for `release-alpha.yml`. Both entry points start the next patch at `-alpha.0`
-or increment the current alpha number.
-
-### GitHub Actions
-
-1. Open [Release Alpha](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release-alpha.yml)
-   and click **Run workflow**.
-2. Select the branch to update (normally `main`). Leave **Skip tests** unchecked
-   unless you have already verified the build.
-3. Click **Run workflow**. The runner builds the project, commits the version
-   bump on the selected branch and pushes the branch and its
-   `alpha-v.X.Y.Z-alpha.N` tag together. The same run tests and publishes that commit.
-
-### Terminal
-
-Start from a clean branch that contains the workflow. The command pushes
-the current branch, including any local commits, and its new tag to `origin`.
+for `release-alpha.yml`. Run from a clean branch that contains this workflow.
+The command pushes the current branch, including any local commits, and its
+new tag to `origin`.
 
 ```bash
 npm run release:alpha -- --dry-run  # preview the branch, version and tag
@@ -154,18 +140,15 @@ npm run release:alpha               # 0.3.6 → 0.3.7-alpha.0 → 0.3.7-alpha.1
 ```
 
 After confirmation, the script builds locally, updates the version files,
-commits them and pushes the branch and tag together to start Release Alpha.
+commits them and pushes the branch and tag together.
+[Release Alpha](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release-alpha.yml)
+checks the tag and version files, then runs `npm test` on GitHub, just like
+a new release started with **Run workflow**. If tests fail, the tag stays
+on GitHub and npm publishing stops.
 
 For an already tested build, `npm run release:alpha -- --skip-tests` adds
 `Skip-Alpha-Tests: true` to that release commit. GitHub skips the tests
 for that commit and still checks the version files.
-
-### Tests and publication
-
-Both entry points check the tag and version files, then run `npm test` on
-GitHub by default. If tests fail, the tag stays on GitHub and publishing stops.
-Use **Re-run failed jobs** to retry the same version. **Run workflow** starts
-a new release.
 
 The publish job builds from a fresh checkout and runs `npm publish --tag alpha`.
 The `latest` tag, stable MCPB manifest, GitHub releases and MCP Registry stay unchanged.
@@ -268,8 +251,7 @@ refuses to publish if the tag and those files disagree.
   or registry API changed; check the workflow's install step, re-run.
 - **"Version mismatch" in CI**: the tag doesn't match `package.json`/
   `server.json` — the tag was cut by hand. Delete the tag, use the script.
-- **Tag exists but no workflow ran**: a manual release continues in the same
-  run after pushing its tag. For a local push, check the workflow on the tagged commit.
+- **Tag exists but no workflow ran**: check the workflow on the tagged commit.
   `release-alpha.yml` handles `alpha-v.*`. `release.yml` handles `v*` and `test-v*`.
   For stable releases, use `npm run release -- --tag=vX.Y.Z` to retry via dispatch.
 - **Same-version re-release**: npm and the registry both refuse duplicate

@@ -1,18 +1,10 @@
-# Run workflow cuts an alpha on the selected branch. The CLI pushes the same
-# tag from a local checkout. Both paths test and publish the release commit.
+# npm run release:alpha builds locally and pushes alpha-v.X.Y.Z-alpha.N.
 # Configure release-alpha.yml as a separate npm trusted publisher (see PUBLISH.md).
 name: Release Alpha
 
 on:
   push:
     tags: ['alpha-v.*']
-  workflow_dispatch:
-    inputs:
-      skip_tests:
-        description: 'Skip tests for a previously verified build (still build and check versions)'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -22,63 +14,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A tag pushed with GITHUB_TOKEN does not trigger another workflow. Continue
-  # this run with the new commit instead of the original dispatch SHA.
-  cut_alpha:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+  test_alpha:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04  # Match the production Release test runner.
     outputs:
-      tag: ${{ steps.cut.outputs.tag }}
-      sha: ${{ steps.cut.outputs.sha }}
+      version: ${{ steps.verify.outputs.version }}
     steps:
-      - name: Require a branch
-        run: |
-          if [ "$GITHUB_REF_TYPE" != branch ]; then
-            echo "::error::Select a branch to create an alpha release"
-            exit 1
-          fi
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/checkout@v4
       - &setup_node
         uses: actions/setup-node@v4
         with:
           node-version: 22  # Match the npm publish job in release.yml.
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Build, bump, commit and push the alpha tag
-        id: cut
-        env:
-          SKIP_TESTS: ${{ inputs.skip_tests }}
-        run: bash .github/scripts/cut-alpha.sh
-
-  test_alpha:
-    needs: cut_alpha
-    if: >-
-      ${{ !cancelled() && !github.event.deleted &&
-          (github.event_name == 'push' || needs.cut_alpha.result == 'success') }}
-    runs-on: ubuntu-24.04  # Match the production Release test runner.
-    outputs:
-      version: ${{ steps.verify.outputs.version }}
-      sha: ${{ steps.checkout.outputs.commit }}
-    steps:
-      - id: checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.cut_alpha.outputs.sha || github.sha }}
-          persist-credentials: false
-      - *setup_node
-
       - name: Verify alpha tag and version files
         id: verify
-        env:
-          TAG: ${{ needs.cut_alpha.outputs.tag || github.ref_name }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
           ALPHA_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$'
-          if [[ ! "$VERSION" =~ $ALPHA_PATTERN || "$TAG" != "alpha-v.$VERSION" ]]; then
-            echo "Expected alpha-v.X.Y.Z-alpha.N matching package.json=$VERSION, got $TAG"
+          if [[ ! "$VERSION" =~ $ALPHA_PATTERN || "$GITHUB_REF_NAME" != "alpha-v.$VERSION" ]]; then
+            echo "Expected alpha-v.X.Y.Z-alpha.N matching package.json=$VERSION, got $GITHUB_REF_NAME"
             exit 1
           fi
           node scripts/sync-version.js
@@ -90,7 +49,7 @@ jobs:
           PUPPETEER_SKIP_DOWNLOAD: '1'
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # Both the local CLI and the manual cut record --skip-tests on the release commit.
+          # A tag push has no workflow inputs. Only the tagged commit carries --skip-tests.
           if [ "$(git log -1 --format='%(trailers:key=Skip-Alpha-Tests,valueonly)')" = true ]; then
             echo "::warning::Skipping alpha tests by explicit request. The package will still be built."
             exit 0
@@ -100,7 +59,6 @@ jobs:
 
   publish_alpha:
     needs: test_alpha
-    if: ${{ !cancelled() && needs.test_alpha.result == 'success' }}
     runs-on: ubuntu-latest
     outputs:
       published_attempt: ${{ steps.npm.outputs.published_attempt }}
@@ -110,10 +68,7 @@ jobs:
     env:
       VERSION: ${{ needs.test_alpha.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.test_alpha.outputs.sha }}
-          persist-credentials: false
+      - *checkout
       - *setup_node
 
       - name: Install dependencies and build
@@ -142,9 +97,8 @@ jobs:
   notify:
     needs: [test_alpha, publish_alpha]
     if: >-
-      ${{ !cancelled() && needs.publish_alpha.result == 'success' &&
-          github.repository == 'wonderwhy-er/DesktopCommanderMCP' &&
-          needs.publish_alpha.outputs.published_attempt == github.run_attempt }}
+      github.repository == 'wonderwhy-er/DesktopCommanderMCP' &&
+      needs.publish_alpha.outputs.published_attempt == github.run_attempt
     permissions: {}
     uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
     with:
@@ -153,15 +107,13 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
   notify_failure:
-    needs: [cut_alpha, test_alpha, publish_alpha]
+    needs: [test_alpha, publish_alpha]
     if: >-
       failure() && !cancelled() && !github.event.deleted &&
       github.repository == 'wonderwhy-er/DesktopCommanderMCP'
     permissions: {}
     uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
     with:
-      failed_job: >-
-        ${{ needs.cut_alpha.result == 'failure' && 'cut_alpha' ||
-            needs.test_alpha.result == 'failure' && 'test_alpha' || 'publish_alpha' }}
+      failed_job: ${{ needs.test_alpha.result == 'failure' && 'test_alpha' || 'publish_alpha' }}
     secrets:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
