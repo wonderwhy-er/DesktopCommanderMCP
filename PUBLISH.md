@@ -18,6 +18,8 @@ a stored publishing token.
 
 ## Normal release (terminal)
 
+Start on `main` or `production` with a clean working tree.
+
 ```bash
 npm run release          # patch  (0.2.47 → 0.2.48)
 npm run release:minor    # minor  (0.2.47 → 0.3.0)
@@ -39,22 +41,22 @@ Release v0.2.48 now? [y/N]
 ```
 
 After confirmation, the script builds locally, commits the version bump and
-pushes `main` and the tag together. [Release](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml)
+pushes the current branch and the tag together. [Release](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml)
 runs `npm test` on the tagged commit before building the MCPB and publishing.
 If tests fail, the commit and tag stay on GitHub. Retrying by tag runs the tests again.
 
-Start on `main` with a clean working tree. `--yes` skips the
-prompt. `npm run release -- --skip-tests` dispatches CI with the test-suite
-skip checkbox set; CI still builds and verifies the MCPB before publishing.
+`--yes` skips the prompt. `--skip-tests` and partial releases run in CI
+on the GitHub copy of the current branch. Push the branch and its updated
+workflow first. CI still builds and verifies the MCPB when tests are skipped.
 
 ## Normal release (GitHub UI — no local setup at all)
 
-1. Actions → **Release** → **Run workflow** (from `main`)
+1. Actions → **Release** → **Run workflow** → select `main` or `production`
 2. Pick `bump` = patch / minor / major
 3. Optionally select **Skip tests** if the candidate has already passed testing
 4. Run
 
-By default CI runs the full tests, bumps the version, commits and tags `main`,
+By default CI runs the full tests, bumps the version, commits and tags the selected branch,
 then publishes everywhere. **Skip tests** bypasses only the full test suite;
 dependency installation, MCPB build, version consistency and bundle validation
 remain mandatory. Skipped tests are recorded as a warning in the workflow log.
@@ -172,7 +174,7 @@ The `latest` tag, stable MCPB manifest, GitHub releases and MCP Registry stay un
 On retry, the job skips an existing npm version only if its commit matches the tag.
 
 Install with `npm install -g @wonderwhy-er/desktop-commander@alpha`.
-Once `main` contains the tested alpha, a patch release promotes
+Once `main` or `production` contains the tested alpha, a patch release promotes
 `0.3.7-alpha.N` directly to `0.3.7`.
 
 ## Repository-root MCPB manifest (discovery experiment)

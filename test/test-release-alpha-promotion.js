@@ -63,8 +63,8 @@ function sync(tmp, ...args) {
     });
 }
 
-test('stable CLI builds locally and pushes main and the tag for GitHub to test', (t) => {
-    const tmp = fixture('0.3.6');
+function checkStableRelease(t, branch, version) {
+    const tmp = fixture(version);
     t.after(() => rmSync(tmp, { recursive: true, force: true }));
     const options = {
         cwd: tmp, encoding: 'utf8', stdio: 'pipe',
@@ -82,7 +82,7 @@ test('stable CLI builds locally and pushes main and the tag for GitHub to test',
         build: 'echo Local build completed',
     };
     writeFileSync(path.join(tmp, 'package.json'), JSON.stringify(pkg));
-    git('init', '-b', 'main');
+    git('init', '-b', branch);
     git('config', 'user.name', 'test');
     git('config', 'user.email', 'test@example.com');
     git('config', 'commit.gpgsign', 'false');
@@ -95,16 +95,24 @@ test('stable CLI builds locally and pushes main and the tag for GitHub to test',
     assert.match(preview, /Would run: npm run build/);
     assert.doesNotMatch(preview, /Would run: npm test/);
     assert.match(preview, /Run npm test on GitHub/);
+    assert.ok(preview.includes(`Would push ${branch} and v0.3.7 to origin`));
+
+    const dispatch = release('--skip-tests', '--dry-run');
+    assert.ok(dispatch.includes(`gh workflow run release.yml --ref ${branch} -f bump=patch -f skip_tests=true`));
+    assert.match(dispatch, /DRY RUN - not dispatching/);
     assert.equal(git('ls-remote', 'origin'), '');
 
     const output = release();
     assert.match(output, /Local build completed/);
     assert.match(output, /\/actions\/workflows\/release\.yml/);
     const head = git('rev-parse', 'HEAD');
-    for (const ref of ['refs/heads/main', 'refs/tags/v0.3.7']) {
+    for (const ref of [`refs/heads/${branch}`, 'refs/tags/v0.3.7']) {
         assert.equal(git('ls-remote', 'origin', ref), `${head}\t${ref}`);
     }
-});
+}
+
+test('stable CLI releases a patch from main', t => checkStableRelease(t, 'main', '0.3.6'));
+test('stable CLI promotes an alpha from production', t => checkStableRelease(t, 'production', '0.3.7-alpha.4'));
 
 test('alpha patch promotion synchronizes npm, server, lockfile, TS and MCPB manifest', () => {
     const tmp = fixture('0.3.2-alpha.3');
@@ -159,12 +167,4 @@ test('GitHub tests stable tags and new cuts by default before building the MCPB'
     assert.match(workflow, /name: Verify MCPB bundle/);
     assert.match(workflow, /git add package\.json package-lock\.json server\.json src\/version\.ts manifest\.json/);
     assert.doesNotMatch(workflow, /Current version .* is a pre-release; set a stable version first/);
-});
-
-test('local CLI --skip-tests dispatches CI rather than running local tests', () => {
-    const result = execFileSync(process.execPath, [
-        path.join(root, 'scripts/publish-release.cjs'), '--skip-tests', '--dry-run',
-    ], { cwd: root, encoding: 'utf8' });
-    assert.match(result, /gh workflow run release\.yml --ref main -f bump=patch -f skip_tests=true/);
-    assert.match(result, /DRY RUN - not dispatching/);
 });

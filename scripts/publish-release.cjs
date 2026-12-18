@@ -138,7 +138,7 @@ function showHelp() {
     console.log('Usage: node scripts/publish-release.cjs [OPTIONS]');
     console.log('');
     console.log('Pushes a version tag to trigger GitHub Actions.');
-    console.log('Stable releases use release.yml for GitHub + MCPB, npm and the MCP Registry.');
+    console.log('Cut stable releases from main or production for GitHub + MCPB, npm and the MCP Registry.');
     console.log('Alpha releases use release-alpha.yml for npm only.');
     console.log('');
     console.log('Options:');
@@ -176,7 +176,7 @@ function showHelp() {
  * Dispatch the release to CI with workflow inputs (skip flags and/or an
  * existing tag). Used whenever a flag can't ride on a plain tag push.
  */
-async function dispatchRelease(options) {
+async function dispatchRelease(options, branch) {
     if (options.alpha) {
         printError('--alpha cannot be combined with --skip-npm, --skip-registry, --skip-github-release or --tag.');
         process.exit(1);
@@ -186,7 +186,7 @@ async function dispatchRelease(options) {
         process.exit(1);
     }
 
-    const ghArgs = ['workflow', 'run', 'release.yml', '--ref', 'main'];
+    const ghArgs = ['workflow', 'run', 'release.yml', '--ref', branch];
     if (options.tag) {
         ghArgs.push('-f', `tag=${options.tag}`);
     } else {
@@ -297,10 +297,21 @@ async function publishRelease() {
         return;
     }
 
+    // Existing tags use the workflow on main. New releases use the checked-out branch.
+    const branch = options.tag ? 'main' : execSilent('git branch --show-current').trim();
+    if (!branch) {
+        printError('Check out a branch before releasing.');
+        process.exit(1);
+    }
+    if (!options.alpha && branch !== 'main' && branch !== 'production') {
+        printError(`Stable releases must be cut from main or production (currently on "${branch}").`);
+        process.exit(1);
+    }
+
     // Stable releases pass skip flags through dispatch. Alpha keeps its tag trigger.
     if (options.skipNpm || options.skipRegistry || options.skipGithubRelease || options.tag
         || (options.skipTests && !options.alpha)) {
-        await dispatchRelease(options);
+        await dispatchRelease(options, branch);
         return;
     }
 
@@ -324,16 +335,6 @@ async function publishRelease() {
         printWarning('DRY RUN MODE - no changes will be made');
     }
     console.log('');
-
-    const branch = execSilent('git branch --show-current').trim();
-    if (!branch) {
-        printError('Check out a branch before releasing.');
-        process.exit(1);
-    }
-    if (!options.alpha && branch !== 'main') {
-        printError(`Stable releases must be cut from main (currently on "${branch}").`);
-        process.exit(1);
-    }
 
     // Guard: a dirty tree would end up inside the release commit
     const gitStatus = execSilent('git status --porcelain').trim();
