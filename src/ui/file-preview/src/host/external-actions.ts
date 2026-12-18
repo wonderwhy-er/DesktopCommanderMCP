@@ -4,6 +4,12 @@ export function shellQuote(value: string): string {
     return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+// PowerShell ends a single-quoted string at ' and at the typographic quotes
+// U+2018..U+201B, so all of them must be doubled inside a '...' literal.
+export function escapePowerShellSingleQuoted(value: string): string {
+    return value.replace(/['\u2018-\u201B]/g, (quote) => quote + quote);
+}
+
 export function encodePowerShellCommand(script: string): string {
     const utf16leBytes: number[] = [];
     for (let index = 0; index < script.length; index += 1) {
@@ -26,7 +32,7 @@ export function buildOpenInFolderCommand(filePath: string, isLikelyUrl: (filePat
 
     const userAgent = navigator.userAgent.toLowerCase();
     if (userAgent.includes('win')) {
-        const escapedForPowerShell = trimmedPath.replace(/'/g, "''");
+        const escapedForPowerShell = escapePowerShellSingleQuoted(trimmedPath);
         const script = `Start-Process -FilePath explorer.exe -ArgumentList @('/select,','${escapedForPowerShell}')`;
         return `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand(script)}`;
     }
@@ -54,7 +60,7 @@ export function buildOpenInEditorCommand(
 
     const userAgent = navigator.userAgent.toLowerCase();
     if (userAgent.includes('win')) {
-        const escapedForPowerShell = trimmedPath.replace(/'/g, "''");
+        const escapedForPowerShell = escapePowerShellSingleQuoted(trimmedPath);
         const script = `Start-Process -FilePath '${escapedForPowerShell}'`;
         return `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand(script)}`;
     }
