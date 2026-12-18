@@ -1,0 +1,20 @@
+{
+  "name": "desktop-commander",
+  "interface": {
+    "displayName": "Desktop Commander"
+  },
+  "plugins": [
+    {
+      "name": "desktop-commander",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

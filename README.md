@@ -30,6 +30,7 @@ Work with code and text, run processes, and automate tasks, going far beyond oth
 - [Media](#media)
 - [Testimonials](#testimonials)
 - [Frequently Asked Questions](#frequently-asked-questions)
+- [Agent skills marketplace](#agent-skills-marketplace)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -1095,6 +1096,31 @@ Claude first to keep my sanity in check, then if necessary, engage with other ID
 https://medium.com/@pharmx/you-sir-are-my-hero-62cff5836a3e](https://medium.com/@pharmx/you-sir-are-my-hero-62cff5836a3e)
 
 If you find this project useful, please consider giving it a ⭐ star on GitHub! This helps others discover the project and encourages further development.
+
+## Agent skills marketplace
+
+This repository ships an agent-agnostic skills marketplace so coding agents can load Desktop Commander guidance (and the bundled MCP server) without hand-copying files.
+
+- Primary catalog: [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json)
+- Skills: [`skills/`](skills/) (overview, terminal, AI tooling setup, health check, knowledge base, Obsidian, and contributing)
+- Codex plugin listing: [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json)
+- Claude Code plugin manifest: [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json)
+- Bundled MCP server config: [`.mcp.json`](.mcp.json)
+
+```sh
+# Agents that read .agents/plugins/marketplace.json
+# add this repo as a marketplace, then install desktop-commander@desktop-commander
+
+claude plugin marketplace add wonderwhy-er/DesktopCommanderMCP
+claude plugin install desktop-commander@desktop-commander
+
+codex plugin marketplace add wonderwhy-er/DesktopCommanderMCP
+codex plugin add desktop-commander@desktop-commander
+```
+
+Claude- and Cursor-specific plugin trees under [`plugins/`](plugins/) remain available for those hosts. The MCP can still be added directly (see [Install in Other Clients](#install-in-other-clients)) without installing the skills marketplace.
+
+## Contributing
 
 We welcome contributions from the community! Whether you've found a bug, have a feature request, or want to contribute code, here's how you can help:
 

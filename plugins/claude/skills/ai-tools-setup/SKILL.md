@@ -1,7 +1,5 @@
 ---
 name: ai-tools-setup
-version: 0.1.0
-audience: agent
 description: >-
   Set up, connect, validate, and repair Claude Desktop and MCP servers using
   Desktop Commander — inspecting and fixing mcp.json / claude_desktop_config.json,
@@ -13,6 +11,9 @@ description: >-
   server", "my MCP isn't connecting", "fix my Claude Desktop config", "the agent
   won't respond", "wire up Ollama / LM Studio", "restart Claude Desktop". Also
   covers local agent gateways like OpenClaw and Hermes.
+metadata:
+  version: 0.1.0
+  audience: agent
 ---
 
 # AI Tools Setup Assistant
