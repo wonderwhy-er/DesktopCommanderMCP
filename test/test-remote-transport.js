@@ -15,7 +15,9 @@
  * Run: npm run build && node test/test-remote-transport.js
  */
 
+import { inspect } from 'node:util';
 import { MCPDevice } from '../dist/remote-device/device.js';
+import { DesktopCommanderIntegration } from '../dist/remote-device/desktop-commander-integration.js';
 import { HEARTBEAT_INTERVAL_MS, RemoteChannel } from '../dist/remote-device/remote-channel.js';
 import { exitProcess } from '../dist/utils/exit-process.js';
 
@@ -291,6 +293,49 @@ await test('the seen-call-id set stays bounded', async () => {
   const { device } = makeDevice();
   for (let i = 0; i < 250; i++) await device.handleNewToolCall(payloadFor(`bulk-${i}`));
   assert(device.seenCallIds.size <= 100, `set grew to ${device.seenCallIds.size}`);
+});
+
+await test('ordinary tool logs omit request and response payloads but forward the result intact', async () => {
+  const { device } = makeDevice();
+  const result = { content: [{ type: 'text', text: 'synthetic-result-marker' },
+    { type: 'image', data: 'synthetic-base64-marker', mimeType: 'image/png' }] };
+  const input = { new: { ...payloadFor('log-test').new,
+    tool_name: 'read_file',
+    tool_args: { path: 'synthetic-request-marker' },
+    metadata: { origin_instance: 'synthetic-metadata-marker' } } };
+  let forwarded;
+  const desktop = new DesktopCommanderIntegration();
+  desktop.isReady = true;
+  let request;
+  desktop.mcpClient = { callTool: async (params) => { request = params; return result; } };
+  device.desktop = desktop;
+  device.remoteChannel.updateCallResult = async (...args) => { forwarded = args; };
+  const captured = [];
+  const originalLog = console.log;
+  const originalDebug = console.debug;
+  try {
+    console.log = console.debug = (...args) => captured.push(args.map(arg =>
+      typeof arg === 'string' ? arg : inspect(arg, { depth: null, maxArrayLength: null, maxStringLength: null })
+    ).join(' '));
+    // Prove the capture itself cannot hide a structured payload.
+    console.debug({ nested: { path: 'capture-self-test-marker' } });
+    assert(captured.pop().includes('capture-self-test-marker'), 'structured log capture lost object fields');
+    await device.handleNewToolCall(input);
+  } finally {
+    console.log = originalLog;
+    console.debug = originalDebug;
+  }
+  assert(request?.name === 'read_file' && request.arguments.path === input.new.tool_args.path,
+    'real integration must forward the original request');
+  assert(captured.some(line => line.includes('Calling MCP tool: read_file')), 'integration debug log not exercised');
+  const logs = captured.join('\n');
+  for (const marker of ['synthetic-request-marker', 'synthetic-metadata-marker',
+    'synthetic-result-marker', 'synthetic-base64-marker']) {
+    assert(!logs.includes(marker), 'private payload in ordinary log: ' + marker);
+  }
+  assert(logs.includes('Received tool call log-test: read_file'), 'request identity missing');
+  assert(logs.includes('Tool call read_file completed'), 'completion missing');
+  assert(forwarded?.[2] === result, 'forwarding changed the result');
 });
 
 // --- 2. Doorbell routing ----------------------------------------------------
