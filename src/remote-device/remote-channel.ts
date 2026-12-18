@@ -114,6 +114,8 @@ const CLOCK_SKEW_CORRECTION_THRESHOLD_MS = 5 * 60 * 1000;
 // own 300 s headers timeout, and the write queue behind it, readiness
 // included, waits as long.
 const DEVICE_ROW_WRITE_TIMEOUT_MS = 10_000;
+// Bound each device lookup, including reading the PostgREST response body.
+const DEVICE_LOOKUP_TIMEOUT_MS = 10_000;
 // Cap on the shutdown session fetch, which races device.ts's 5s force-exit.
 const OFFLINE_SESSION_TIMEOUT_MS = 500;
 // realtime-js parks in 'disconnecting' for ~100ms after a disconnect and
@@ -214,7 +216,12 @@ export function observeServerDate(dateHeader: string | null): void {
 }
 
 async function clockAwareFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const response = await fetch(input, { ...init, redirect: 'error' });
+    // Keep redirect rejection without Undici's redirect:error cancellation path.
+    const response = await fetch(input, { ...init, redirect: 'manual' });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+        await response.body?.cancel().catch(() => {});
+        throw Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') });
+    }
     observeServerDate(response.headers.get('date'));
     return response;
 }
@@ -555,6 +562,7 @@ export class RemoteChannel {
             .select('id, device_name')
             .eq('id', deviceId)
             .eq('user_id', this.user?.id)
+            .abortSignal(AbortSignal.timeout(DEVICE_LOOKUP_TIMEOUT_MS))
             .maybeSingle();
 
         if (error) {

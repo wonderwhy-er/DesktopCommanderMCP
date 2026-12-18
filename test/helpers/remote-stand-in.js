@@ -59,7 +59,7 @@ const base64url = (value) => Buffer.from(JSON.stringify(value)).toString('base64
 
 export async function startRemoteStandIn({
   accessTtlSec = 3600, reuseIntervalSec = 0, serverAheadSec = 0, diagnostics = false, realtime = false, channel = false,
-  hostedSupabase = false,
+  hostedSupabase = false, deviceLookupResponse = null,
 } = {}) {
   const deviceId = 'b6f0a1c2-0000-4000-8000-000000000695';
   const anonKey = 'stand-in-anon-key';
@@ -368,6 +368,7 @@ export async function startRemoteStandIn({
         response.end(payload === null ? undefined : JSON.stringify(payload));
       };
       const isDeviceLookup = request.method === 'GET' && new URL(request.url, standIn.url).pathname === '/rest/v1/mcp_devices';
+      if (isDeviceLookup && deviceLookupResponse?.(request, response)) return;
       if (deviceLookupHold && isDeviceLookup) {
         deviceLookupHold.waiting.push(respond);
         deviceLookupHold.arrived();
