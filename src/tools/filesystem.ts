@@ -7,7 +7,7 @@ import { promisify } from 'util';
 import { addToolCallPaths, capture } from '../utils/capture.js';
 import { withTimeout, runWithAbortableTimeout } from '../utils/withTimeout.js';
 import { configManager } from '../config-manager.js';
-import { getFileHandler, TextFileHandler, isImageAnswer } from '../utils/files/index.js';
+import { getFileHandler, TextFileHandler, ImageFileHandler, isImageAnswer } from '../utils/files/index.js';
 import type { ReadOptions, FileResult, FileInfo, PdfPageItem } from '../utils/files/base.js';
 import { isPdfFile } from "./mime-types.js";
 import { parsePdfToMarkdown, editPdf, insertRenderOptions, PdfOperations, PdfMetadata, parseMarkdownToPdf, resolveRender, IgnoredRenderOption } from './pdf/index.js';
@@ -513,7 +513,7 @@ export async function readFileFromDisk(
     filePath: string,
     options?: ReadOptions
 ): Promise<FileResult> {
-    const { offset = 0, sheet, range, svgAsImage } = options ?? {};
+    const { offset = 0, sheet, range, svgAsImage, remoteImageMode, imageRegion } = options ?? {};
     let { length } = options ?? {};
 
     // Add validation for required parameters
@@ -588,6 +588,9 @@ export async function readFileFromDisk(
     const readOperation = async (signal: AbortSignal) => {
         // Get appropriate handler for this file type (async - includes binary detection)
         const handler = await getFileHandler(validPath, { svgAsImage });
+        if (imageRegion && !(handler instanceof ImageFileHandler)) {
+            throw new Error('options.imageRegion is only supported for static PNG, JPEG or WebP images.');
+        }
 
         // Use handler to read the file
         const result = await handler.read(validPath, {
@@ -596,6 +599,8 @@ export async function readFileFromDisk(
             sheet,
             range,
             includeStatusMessage: true,
+            remoteImageMode,
+            imageRegion,
             signal
         });
 
@@ -655,10 +660,10 @@ export async function readFile(
     filePath: string,
     options?: ReadOptions
 ): Promise<FileResult> {
-    const { isUrl, offset, length, sheet, range, svgAsImage } = options ?? {};
+    const { isUrl, offset, length, sheet, range, svgAsImage, remoteImageMode, imageRegion } = options ?? {};
     return isUrl
         ? readFileFromUrl(filePath, svgAsImage)
-        : readFileFromDisk(filePath, { offset, length, sheet, range, svgAsImage });
+        : readFileFromDisk(filePath, { offset, length, sheet, range, svgAsImage, remoteImageMode, imageRegion });
 }
 
 /**

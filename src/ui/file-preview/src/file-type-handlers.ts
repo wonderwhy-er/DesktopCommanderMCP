@@ -31,6 +31,7 @@ function renderImageBody(payload: RenderPayload): RenderBodyResult {
 
     const src = `data:${mimeType};base64,${payload.content}`;
     return {
+        ...(payload.imagePreview === true ? { notice: 'Showing a resized or re-encoded preview. The original file is unchanged.' } : {}),
         html: `<div class="panel-content image-content"><div class="image-preview"><img src="${escapeHtml(src)}" alt="${escapeHtml(payload.fileName)}" loading="eager" decoding="async"></div></div>`,
     };
 }
