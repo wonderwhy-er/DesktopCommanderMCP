@@ -7,7 +7,7 @@
 #      before publishing. If tests fail, the tag stays on GitHub.
 #   2. GitHub UI: Actions → Release → Run workflow → pick a `bump`
 #      (patch/minor/major). CI then runs the tests, bumps the version, commits
-#      and tags main itself, and continues straight into publishing — no local
+#      and tags the selected branch, and continues into publishing — no local
 #      setup needed at all. (The tag is pushed with GITHUB_TOKEN, which never
 #      triggers a second run — this run carries on with the release.)
 #
@@ -65,7 +65,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: 'Cut a NEW release from main with this version bump'
+        description: 'Cut a NEW release from main or production with this version bump'
         required: false
         type: choice
         options: ['none', 'patch', 'minor', 'major']
@@ -134,7 +134,7 @@ jobs:
       #   push of a v* tag         → mode=tag, release that tag
       #   push of a test-v* tag    → mode=tag + rehearsal (nothing publishes)
       #   dispatch with tag=vX.Y.Z → mode=tag, re-release that tag
-      #   dispatch with bump=...   → mode=cut, bump+tag main here in CI
+      #   dispatch with bump=...   → mode=cut, bump+tag the selected branch in CI
       - name: Resolve release mode
         id: mode
         env:
@@ -176,7 +176,10 @@ jobs:
             fi
             echo "ref=$TAG" >> "$GITHUB_OUTPUT"
           else
-            echo "ref=main" >> "$GITHUB_OUTPUT"
+            case "$GITHUB_REF" in
+              refs/heads/main|refs/heads/production) echo "ref=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT" ;;
+              *) echo "::error::Select main or production to cut a stable release"; exit 1 ;;
+            esac
           fi
           if [ "$REHEARSAL" = "true" ]; then
             echo "::notice::REHEARSAL MODE — nothing will be published"
@@ -234,7 +237,7 @@ jobs:
           # Resume instead of bumping. A previous run can push the release
           # commit and tag and then fail while publishing; re-running it must
           # finish that version, not cut a second one. Only resume while the
-          # release is still incomplete — after a clean release main's HEAD is
+          # release is still incomplete — after a clean release the branch tip is
           # also a tagged release commit, and that must bump normally.
           HEAD_SHA=$(git rev-parse HEAD)
           REMOTE_SHA=$(git ls-remote --tags origin "refs/tags/v$CURRENT" | awk '{print $1}' | head -1)
@@ -331,7 +334,7 @@ jobs:
 
       # Point of no return, and the only step that writes to origin. Tests,
       # the version checks and the bundle build have all passed by now, so a
-      # tag can never outlive a broken release. --atomic keeps main and the
+      # tag can never outlive a broken release. --atomic keeps the branch and
       # tag from ever landing separately.
       - name: Push release commit and tag (cut mode)
         if: steps.mode.outputs.mode == 'cut' && steps.bump.outputs.resumed != 'true'
@@ -350,13 +353,13 @@ jobs:
             echo "registry already has $VERSION — refusing to cut a tag for it"; exit 1
           fi
           if [ "$REHEARSAL" = "true" ]; then
-            echo "REHEARSAL: would push HEAD:main and $TAG, pushing nothing"; exit 0
+            echo "REHEARSAL: would push HEAD:$GITHUB_REF and $TAG, pushing nothing"; exit 0
           fi
-          git push --atomic origin HEAD:main "refs/tags/$TAG"
+          git push --atomic origin "HEAD:$GITHUB_REF" "refs/tags/$TAG"
           echo "Pushed $TAG (a GITHUB_TOKEN push triggers nothing; this run continues the release)"
 
       # A real release checks out the tag it just pushed. A cut-mode
-      # rehearsal never pushed one, so publish runs against main with the
+      # rehearsal never pushed one, so publish runs against the branch with the
       # bumped version files from the artifact laid over it.
       - name: Resolve publish ref
         id: publishref
@@ -366,8 +369,8 @@ jobs:
           if git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
             echo "ref=$TAG" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::$TAG is not on origin — publish will run against main with the bumped version files overlaid"
-            echo "ref=main" >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG is not on origin — publish will run against $GITHUB_REF_NAME with the bumped version files overlaid"
+            echo "ref=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Upload release assets
