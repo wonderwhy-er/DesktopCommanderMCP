@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Three modes, set by two rollouts. Transport off: Broadcast only. Transport on, execution off:
-// Broadcast runs the call and MQTT only observes. Transport and execution on: MQTT runs the call and
-// Broadcast only observes (no takeover when MQTT is down).
+// New doorbells select execution per call. Older publishers still rely on the cached rollouts.
 import assert from 'node:assert/strict';
 import { test, afterEach } from 'node:test';
 import { EventEmitter } from 'node:events';
@@ -20,6 +18,38 @@ afterEach(() => rolloutManager.update({}));
 
 const setFlags = (transport, execution) =>
     rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: transport, MQTT_V2_ON_DEVICE_EXECUTION_ENABLED: execution });
+
+test('the selected notification claims the call even when the device cached the opposite mode', async () => {
+    for (const mqtt of [false, true]) {
+        setFlags(true, !mqtt);
+        const f = makeChannel(RemoteChannel, ['switch']);
+        const routing = { execute_via_broadcast: !mqtt, execute_via_mqtt: mqtt };
+        const broadcast = () => f.channel.onBroadcastDoorbell({ call_id: 'switch', device_id: 'device', tool_name: 'read_file', ...routing });
+        const message = () => f.channel.onMqttDoorbell({ ...doorbell('switch'), ...routing });
+        await (mqtt ? broadcast() : message());
+        assert.deepEqual(f.table.claimRequests, [], 'an observation must not touch the call');
+        await (mqtt ? message() : broadcast());
+        assert.deepEqual(f.table.claimRequests, ['switch']);
+        assert.deepEqual(f.delivered, ['switch']);
+    }
+});
+
+test('invalid Broadcast execution fields cannot fall back to the cached Broadcast route', async () => {
+    setFlags(false, false);
+    const f = makeChannel(RemoteChannel, ['invalid']);
+    for (const fields of [
+        { execute_via_mqtt: false },
+        { execute_via_broadcast: true },
+        { execute_via_broadcast: true, execute_via_mqtt: null },
+        { execute_via_broadcast: 'false', execute_via_mqtt: true },
+        { execute_via_broadcast: true, execute_via_mqtt: true },
+        { execute_via_broadcast: false, execute_via_mqtt: false },
+        { execute_via_broadcast: true, execute_via_mqtt: false, IS_MQTT_EXECUTION_ENABLED: false },
+    ]) {
+        await f.channel.onBroadcastDoorbell({ call_id: 'invalid', device_id: 'device', tool_name: 'read_file', ...fields });
+    }
+    assert.deepEqual(f.table.claimRequests, []);
+});
 
 test('execution off: an MQTT doorbell is only observed and Broadcast runs the call', async () => {
     setFlags(true, false);

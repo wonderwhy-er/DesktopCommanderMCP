@@ -1,9 +1,23 @@
 # MQTT command delivery
 
-`MQTT_V2_TRANSPORT_ENABLED` enables MQTT on the device. When MQTT is ready, the
-device advertises `transport_mqtt_v1`. With `MQTT_V2_ON_DEVICE_EXECUTION_ENABLED`
-also enabled, MQTT handles commands. Otherwise Broadcast handles them.
-Both V2 flags default to off. The device ignores the previous rollout keys.
+The device advertises `doorbell_execution_v2: true` on registration.
+`MQTT_V2_TRANSPORT_ENABLED` starts the MQTT receiver. Once subscribed, the device
+also advertises `transport_mqtt_v1: true`. The backend selects MQTT for execution
+only when it can publish to the device and `MQTT_V2_ON_DEVICE_EXECUTION_ENABLED`
+is on. Otherwise it selects Broadcast.
+
+Both notifications carry `call_id`, `device_id` and the same two required booleans.
+Broadcast also carries `tool_name`. MQTT carries `user_id`.
+
+| `execute_via_broadcast` | `execute_via_mqtt` | Device action |
+|---|---|---|
+| true | false | Claim on Broadcast. Observe any MQTT receipt. |
+| false | true | Claim on MQTT. Observe the Broadcast receipt. |
+
+The device uses that choice even if its cached rollouts disagree. After a successful
+claim, it reads `metadata.rollouts` from the row. This lets the first Broadcast call
+after rollback run and stop the MQTT receiver without waiting for a refresh.
+
 `received_from_backend` records `mqtt_command` or `broadcast_command` as the
 operation and `selected` or `observed` as the outcome.
 
@@ -18,10 +32,10 @@ The device emits no transport event for database writes. Older devices can
 still report `publish_from_device` for Broadcast. A device completion alone
 does not confirm that the result was saved.
 
-This receiver accepts the three required identifiers plus the optional legacy
-`IS_MQTT_EXECUTION_ENABLED` boolean for compatibility with existing backend publishers.
-That field is ignored by command handling and omitted from telemetry.
-It rejects packets containing `expires_at`, `notification_id`, `attempt_number`, or any other extra field.
+Only legacy notifications omit both execution fields. For those messages, the device
+uses the cached rollouts and ignores the optional legacy MQTT boolean
+`IS_MQTT_EXECUTION_ENABLED`. It rejects partial pairs, non-booleans, matching values
+and packets that mix the legacy field with the new pair. MQTT rejects any extra keys.
 Broadcast retains its database-time conditional claim, ambiguous-claim readback and
 recovery, with duplicate suppression. Every valid MQTT receipt is observed, including retries, with
 `transport`, `call_id`, a unique observation ID and a UTC timestamp.

@@ -164,7 +164,7 @@ try {
     assert.equal(f.channel.isReachable(), true);
     assert.equal(f.capabilities.at(-1).transport_mqtt_v1, true);
     assert.deepEqual(Object.keys(f.capabilities.at(-1)).sort(), [
-        'app_version', 'review_once_v1', 'transport_mqtt_v1',
+        'app_version', 'doorbell_execution_v2', 'review_once_v1', 'transport_mqtt_v1',
     ]);
     publisher = await connectAsync(url, tlsOptions);
     const topic = mqttDoorbellTopic('owner', 'device');
@@ -175,16 +175,21 @@ try {
         if (packet.cmd === 'publish') devicePublications.push(packet.topic);
     });
 
-    // Execution off: MQTT only observes and Broadcast runs the call. Execution on: MQTT runs it and
-    // Broadcast only observes. The rollout decides; a doorbell field saying the opposite is ignored.
+    // Legacy notifications use the rollout and ignore the old MQTT field. Routed notifications
+    // select the transport even when the device still has the opposite rollout.
     // Two copies of one packet run the call once and the result is written to its database row.
-    for (const [execution, field] of [[false, undefined], [false, true], [true, undefined], [true, false]]) {
-        setExecution(execution);
+    for (const [execution, field] of [[false, undefined], [false, true], [true, undefined], [true, false], [false, 'v2'], [true, 'v2']]) {
+        setExecution(field === 'v2' ? !execution : execution);
         const id = `mqtt-${execution}-${field}`;
         f.add(id);
         f.rows.get(id).metadata.origin_instance = 'backend';
         const payload = bell(id);
-        if (field !== undefined) payload.IS_MQTT_EXECUTION_ENABLED = field;
+        if (field === 'v2') {
+            payload.execute_via_broadcast = !execution;
+            payload.execute_via_mqtt = execution;
+        } else if (field !== undefined) {
+            payload.IS_MQTT_EXECUTION_ENABLED = field;
+        }
         const executionsBefore = f.executed.length;
         await Promise.all([send(payload), send(payload)]);
         await until(() => events.filter(event => event.params.call_id === id && event.name === 'received_from_backend').length === 2);

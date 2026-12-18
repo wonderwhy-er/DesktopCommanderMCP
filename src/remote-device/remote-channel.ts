@@ -4,7 +4,7 @@ import { observeTransport } from './transport-telemetry.js';
 import { RealtimeHealthTelemetry } from './realtime-health-telemetry.js';
 import { rolloutManager } from './rollouts.js';
 import { VERSION } from '../version.js';
-import { MqttTransport, type MqttConfig, type MqttDoorbell } from './mqtt/mqtt-transport.js';
+import { MqttTransport, type MqttConfig, type MqttDoorbell, type DoorbellExecution, validDoorbellExecution } from './mqtt/mqtt-transport.js';
 import { enrollMqttDevice } from './mqtt/mqtt-enrollment.js';
 
 const NUL_CHAR = String.fromCharCode(0);
@@ -56,10 +56,11 @@ export class ChannelUnreachableError extends Error {
     }
 }
 
-export type BroadcastDoorbell = {
+export type BroadcastDoorbell = DoorbellExecution & {
     call_id: string;
     device_id: string;
     user_id?: string;
+    tool_name?: string;
 };
 
 interface DeviceData {
@@ -840,15 +841,15 @@ export class RemoteChannel {
         }
     }
 
-    /** Transport and execution on: MQTT runs calls and Broadcast only observes. */
+    /** Cached rollouts select execution for legacy notifications and readiness for pending recovery. */
     private isMqttExecutionEnabled(): boolean {
         return rolloutManager.get('MQTT_V2_TRANSPORT_ENABLED') && rolloutManager.get('MQTT_V2_ON_DEVICE_EXECUTION_ENABLED');
     }
 
     private async onMqttDoorbell(payload: MqttDoorbell): Promise<void> {
         const stopping = this.shuttingDown || this.sessionLost || this.handlingSignedOut;
-        const selected = !stopping && this.isMqttExecutionEnabled();
-        // MqttTransport validated both IDs against this subscription before calling us.
+        // MqttTransport validated the route pair and both IDs against this subscription.
+        const selected = !stopping && (payload.execute_via_mqtt ?? this.isMqttExecutionEnabled());
         observeTransport({
             stage: 'received_from_backend',
             operation: 'mqtt_command',
@@ -877,10 +878,10 @@ export class RemoteChannel {
         if (this.shuttingDown || this.sessionLost || this.handlingSignedOut) {
             return;
         }
-        if (!this.deviceId || payload?.device_id !== this.deviceId) {
+        if (!this.deviceId || payload?.device_id !== this.deviceId || !validDoorbellExecution(payload)) {
             return;
         }
-        const selected = !this.isMqttExecutionEnabled();
+        const selected = payload.execute_via_broadcast ?? !this.isMqttExecutionEnabled();
         observeTransport({
             stage: 'received_from_backend',
             operation: 'broadcast_command',
@@ -1024,7 +1025,8 @@ export class RemoteChannel {
      * column, so a key left out here is dropped from the row.
      */
     private capabilitiesPayload(): Record<string, any> {
-        return { 
+        return {
+            doorbell_execution_v2: true,
             ...(this.mqttReady ? { transport_mqtt_v1: true } : {}),
             // Runs a start_process call marked review_once with its blocklist rules skipped.
             review_once_v1: true,
