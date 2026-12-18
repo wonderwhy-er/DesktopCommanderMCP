@@ -513,7 +513,7 @@ export async function readFileFromDisk(
     filePath: string,
     options?: ReadOptions
 ): Promise<FileResult> {
-    const { offset = 0, sheet, range, svgAsImage } = options ?? {};
+    const { offset = 0, sheet, range, svgAsImage, pdfPageBudget, pdfImages } = options ?? {};
     let { length } = options ?? {};
 
     // Add validation for required parameters
@@ -596,6 +596,8 @@ export async function readFileFromDisk(
             sheet,
             range,
             includeStatusMessage: true,
+            pdfPageBudget,
+            pdfImages,
             signal
         });
 
@@ -655,10 +657,10 @@ export async function readFile(
     filePath: string,
     options?: ReadOptions
 ): Promise<FileResult> {
-    const { isUrl, offset, length, sheet, range, svgAsImage } = options ?? {};
+    const { isUrl, offset, length, sheet, range, svgAsImage, pdfPageBudget, pdfImages } = options ?? {};
     return isUrl
         ? readFileFromUrl(filePath, svgAsImage)
-        : readFileFromDisk(filePath, { offset, length, sheet, range, svgAsImage });
+        : readFileFromDisk(filePath, { offset, length, sheet, range, svgAsImage, pdfPageBudget, pdfImages });
 }
 
 /**

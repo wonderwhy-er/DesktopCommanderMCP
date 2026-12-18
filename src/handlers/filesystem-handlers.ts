@@ -12,6 +12,7 @@ import {
     type MultiFileResult
 } from '../tools/filesystem.js';
 import type { ReadOptions } from '../utils/files/base.js';
+import { REMOTE_PDF_PAGE_BUDGET, REMOTE_PDF_RESULT_LIMIT, pdfPageBlocks } from '../tools/pdf/response-budget.js';
 import { TextFileHandler } from '../utils/files/text.js';
 
 import { ServerResult } from '../types.js';
@@ -91,6 +92,15 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
             return createErrorResponse('Configuration not available');
         }
 
+        const remotePdfRead = process.env.DC_REMOTE_DEVICE === 'true' && !parsed.isUrl;
+        const pdfImages = parsed.options?.pdfImages;
+        if (pdfImages !== undefined && typeof pdfImages !== 'boolean') {
+            return createErrorResponse('options.pdfImages must be a boolean.');
+        }
+        if (pdfImages !== undefined && parsed.isUrl) {
+            return createErrorResponse('options.pdfImages is supported for local PDFs only.');
+        }
+
         // The schema fills in `length: 1000` (the default tools/list shows), so
         // whether the caller sent a length is read from the raw arguments: an
         // omitted length follows the fileReadLineLimit setting, as documented.
@@ -115,6 +125,8 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
             ? parsed.path
             : resolveAbsolutePath(parsed.path);
 
+        options.pdfPageBudget = remotePdfRead ? REMOTE_PDF_PAGE_BUDGET : undefined;
+        options.pdfImages = pdfImages;
         const fileResult = await readFile(parsed.path, options);
 
         // Handle PDF files
@@ -123,25 +135,25 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
             const author = meta?.author ? `, Author: ${meta?.author}` : "";
             const title = meta?.title ? `, Title: ${meta?.title}` : "";
 
-            const pdfContent = fileResult.metadata?.pages?.flatMap((p: any) => [
-                ...(p.images?.map((image: any) => ({
-                    type: "image",
-                    data: image.data,
-                    mimeType: image.mimeType
-                })) ?? []),
-                {
-                    type: "text",
-                    text: `<!-- Page: ${p.pageNumber} -->\n${p.text}`,
-                },
-            ]) ?? [];
-
-            return {
+            const pages = meta.pages ?? [];
+            const continuation = meta.pdfContinuation;
+            if (continuation && pages.length === 0) {
+                const suggestion = meta.pdfImagesOmitted
+                    ? 'This page text is too large; extract a smaller portion with a PDF tool.'
+                    : 'Try options.pdfImages: false for text only, or extract a smaller portion of the page.';
+                return createErrorResponse(`PDF page ${continuation.nextOffset + 1} exceeds the safe remote response budget. ${suggestion}`);
+            }
+            const notice = continuation
+                ? `\nPartial PDF read (response budget): pages returned through ${pages[pages.length - 1].pageNumber}. Continue the same requested range with offset: ${continuation.nextOffset}, length: ${continuation.remainingPages}.`
+                : '';
+            const imagesNotice = meta.pdfImagesOmitted ? '\nPDF images omitted by request (options.pdfImages: false).' : '';
+            const response: ServerResult = {
                 content: [
                     {
                         type: "text",
-                        text: `PDF file: ${parsed.path}${author}${title} (${meta?.totalPages} pages) \n`
+                        text: `PDF file: ${parsed.path}${author}${title} (${meta?.totalPages} pages) \n${imagesNotice}${notice}`
                     },
-                    ...pdfContent
+                    ...pages.flatMap(pdfPageBlocks),
                 ],
                 ...(parsed.origin === 'ui' ? {
                     structuredContent: {
@@ -152,6 +164,11 @@ export async function handleReadFile(args: unknown): Promise<ServerResult> {
                     },
                 } : {}),
             };
+            // Include the actual header and metadata in the transport check.
+            if (remotePdfRead && Buffer.byteLength(JSON.stringify(response), 'utf8') > REMOTE_PDF_RESULT_LIMIT) {
+                return createErrorResponse('PDF response exceeds the safe remote response budget; request fewer pages or text only.');
+            }
+            return response;
         }
 
         // Handle image files
