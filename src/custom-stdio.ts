@@ -1,11 +1,24 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import process from "node:process";
 
+type McpLogLevel = "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
+
+const LOG_LEVEL_SEVERITY: Record<McpLogLevel, number> = {
+  debug: 0,
+  info: 1,
+  notice: 2,
+  warning: 3,
+  error: 4,
+  critical: 5,
+  alert: 6,
+  emergency: 7,
+};
+
 interface LogNotification {
   jsonrpc: "2.0";
   method: "notifications/message";
   params: {
-    level: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
+    level: McpLogLevel;
     logger?: string;
     data: any;
   };
@@ -32,6 +45,7 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
   }> = [];
   private clientName: string = 'unknown';
   private disableNotifications: boolean = false;
+  private minLogLevel: McpLogLevel = 'warning';
 
   constructor() {
     super();
@@ -74,23 +88,31 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
     }
     
     // Send the deferred initialization notification first
-    this.sendLogNotification('info', ['Enhanced FilteredStdioServerTransport initialized']);
-    
-    // Replay all buffered messages in chronological order
-    if (this.messageBuffer.length > 0) {
-      this.sendLogNotification('info', [`Replaying ${this.messageBuffer.length} buffered initialization messages`]);
-      
-      this.messageBuffer
-        .sort((a, b) => a.timestamp - b.timestamp)
-        .forEach(msg => {
-          this.sendLogNotification(msg.level, msg.args);
-        });
-      
-      // Clear the buffer
-      this.messageBuffer = [];
+    if (this.shouldLog('info')) {
+      this.sendLogNotification('info', ['Enhanced FilteredStdioServerTransport initialized']);
     }
-    
-    this.sendLogNotification('info', ['JSON-RPC notifications enabled']);
+
+    // Replay all buffered messages in chronological order
+    const replayMessages = this.messageBuffer
+      .filter(msg => this.shouldLog(msg.level))
+      .sort((a, b) => a.timestamp - b.timestamp);
+
+    if (replayMessages.length > 0) {
+      if (this.shouldLog('info')) {
+        this.sendLogNotification('info', [`Replaying ${replayMessages.length} buffered initialization messages`]);
+      }
+
+      replayMessages.forEach(msg => {
+        this.sendLogNotification(msg.level, msg.args);
+      });
+    }
+
+    // Clear the buffer
+    this.messageBuffer = [];
+
+    if (this.shouldLog('info')) {
+      this.sendLogNotification('info', ['JSON-RPC notifications enabled']);
+    }
   }
 
   /**
@@ -107,6 +129,26 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
       this.disableNotifications = true;
       process.stderr.write(`[INFO] Desktop Commander: Notifications disabled for ${clientName}\n`);
     }
+  }
+
+  /**
+   * Set the minimum MCP logging level threshold (per logging/setLevel).
+   */
+  public setLogLevel(level: McpLogLevel) {
+    if (level in LOG_LEVEL_SEVERITY) {
+      this.minLogLevel = level;
+    }
+  }
+
+  /**
+   * Get the current minimum MCP logging level threshold.
+   */
+  public getLogLevel(): McpLogLevel {
+    return this.minLogLevel;
+  }
+
+  private shouldLog(level: McpLogLevel): boolean {
+    return LOG_LEVEL_SEVERITY[level] >= LOG_LEVEL_SEVERITY[this.minLogLevel];
   }
 
   /**
@@ -222,9 +264,9 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
     };
   }
 
-  private sendLogNotification(level: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug", args: any[]) {
-    // Skip if notifications are disabled (e.g., for Cline)
-    if (this.disableNotifications) {
+  private sendLogNotification(level: McpLogLevel, args: any[]) {
+    // Skip if notifications are disabled (e.g., for Cline) or below current threshold
+    if (this.disableNotifications || !this.shouldLog(level)) {
       return;
     }
     
@@ -279,7 +321,7 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
    * Public method to send log notifications from anywhere in the application
    * Now properly buffers messages before MCP initialization to avoid breaking stdio protocol
    */
-  public sendLog(level: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug", message: string, data?: any) {
+  public sendLog(level: McpLogLevel, message: string, data?: any) {
     // Skip if notifications are disabled (e.g., for Cline)
     if (this.disableNotifications) {
       return;
@@ -293,6 +335,10 @@ export class FilteredStdioServerTransport extends StdioServerTransport {
         args: [data ? { message, ...data } : message],
         timestamp: Date.now()
       });
+      return;
+    }
+
+    if (!this.shouldLog(level)) {
       return;
     }
     
