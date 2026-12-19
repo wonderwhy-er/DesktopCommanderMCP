@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// New doorbells select execution per call. Older publishers still rely on the cached rollouts.
+// The server selects the execution route per call.
 import assert from 'node:assert/strict';
 import { test, afterEach } from 'node:test';
 import { EventEmitter } from 'node:events';
@@ -13,103 +13,99 @@ const { RemoteChannel } = await import('../dist/remote-device/remote-channel.js'
 const { rolloutManager } = await import('../dist/remote-device/rollouts.js');
 const { configManager } = await import('../dist/config-manager.js');
 
-const setMqttTransport = enabled => rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: enabled });
+const setMqttTransport = enabled => rolloutManager.update({ DEVICE_MQTT_V2_TRANSPORT_ENABLED: enabled });
 afterEach(() => rolloutManager.update({}));
 
 const setFlags = (transport, execution) =>
-    rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: transport, MQTT_V2_ON_DEVICE_EXECUTION_ENABLED: execution });
+    rolloutManager.update({ DEVICE_MQTT_V2_TRANSPORT_ENABLED: transport, MQTT_V2_ON_DEVICE_EXECUTION_ENABLED: execution });
 
-test('the selected notification claims the call even when the device cached the opposite mode', async () => {
+const broadcast = id => ({ call_id: id, device_id: 'device', tool_name: 'read_file' });
+
+test('only the stored route can claim, even when the device cached the opposite mode', async () => {
     for (const mqtt of [false, true]) {
         setFlags(true, !mqtt);
         const f = makeChannel(RemoteChannel, ['switch']);
-        const routing = { execute_via_broadcast: !mqtt, execute_via_mqtt: mqtt };
-        const broadcast = () => f.channel.onBroadcastDoorbell({ call_id: 'switch', device_id: 'device', tool_name: 'read_file', ...routing });
-        const message = () => f.channel.onMqttDoorbell({ ...doorbell('switch'), ...routing });
-        await (mqtt ? broadcast() : message());
-        assert.deepEqual(f.table.claimRequests, [], 'an observation must not touch the call');
-        await (mqtt ? message() : broadcast());
-        assert.deepEqual(f.table.claimRequests, ['switch']);
+        f.rows[0].metadata.execute_via_mqtt = mqtt;
+        const notifyBroadcast = () => f.channel.onBroadcastDoorbell(broadcast('switch'));
+        const notifyMqtt = () => f.channel.onMqttDoorbell({ ...doorbell('switch'), execute_via_mqtt: true });
+
+        // Force even a conflicting MQTT packet to try the wrong route first.
+        await (mqtt ? notifyBroadcast() : notifyMqtt());
+        assert.equal(f.rows[0].status, 'pending');
+        assert.deepEqual(f.delivered, []);
+        await (mqtt ? notifyMqtt() : notifyBroadcast());
+        assert.deepEqual(f.table.claimRequests, ['switch', 'switch']);
         assert.deepEqual(f.delivered, ['switch']);
     }
 });
 
-test('invalid Broadcast execution fields cannot fall back to the cached Broadcast route', async () => {
-    setFlags(false, false);
+test('MQTT requires an explicit true boolean even with cached execution enabled', async () => {
+    setFlags(true, true);
     const f = makeChannel(RemoteChannel, ['invalid']);
-    for (const fields of [
-        { execute_via_mqtt: false },
-        { execute_via_broadcast: true },
-        { execute_via_broadcast: true, execute_via_mqtt: null },
-        { execute_via_broadcast: 'false', execute_via_mqtt: true },
-        { execute_via_broadcast: true, execute_via_mqtt: true },
-        { execute_via_broadcast: false, execute_via_mqtt: false },
-        { execute_via_broadcast: true, execute_via_mqtt: false, IS_MQTT_EXECUTION_ENABLED: false },
-    ]) {
-        await f.channel.onBroadcastDoorbell({ call_id: 'invalid', device_id: 'device', tool_name: 'read_file', ...fields });
+    f.rows[0].metadata.execute_via_mqtt = true;
+    const mqtt = doorbell('invalid');
+    await f.channel.onMqttDoorbell(mqtt);
+    for (const invalid of [false, null, 'true', 'false', 1]) {
+        await f.channel.onMqttDoorbell({ ...mqtt, execute_via_mqtt: invalid });
     }
     assert.deepEqual(f.table.claimRequests, []);
 });
 
-test('execution off: an MQTT doorbell is only observed and Broadcast runs the call', async () => {
-    setFlags(true, false);
-    const fixture = makeChannel(RemoteChannel, ['call-off']);
-    await fixture.channel.onMqttDoorbell(doorbell('call-off'));
-    assert.deepEqual(fixture.table.claimRequests, [], 'MQTT does not claim');
-    await fixture.channel.onBroadcastDoorbell(doorbell('call-off'));
-    assert.deepEqual(fixture.delivered, ['call-off']);
+test('neither live transport defaults a missing stored route', async () => {
+    const f = makeChannel(RemoteChannel, ['unrouted']);
+    await f.channel.onBroadcastDoorbell(broadcast('unrouted'));
+    await f.channel.onMqttDoorbell({ ...doorbell('unrouted'), execute_via_mqtt: true });
+    assert.equal(f.rows[0].status, 'pending');
+    assert.deepEqual(f.delivered, []);
 });
 
-test('the legacy execution flag cannot switch MQTT V2 from observation to execution', async () => {
-    rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: true, MQTT_ON_DEVICE_EXECUTION_ENABLED: true });
-    const fixture = makeChannel(RemoteChannel, ['legacy-flag']);
-    await fixture.channel.onMqttDoorbell(doorbell('legacy-flag'));
-    assert.deepEqual(fixture.table.claimRequests, []);
-    await fixture.channel.onBroadcastDoorbell(doorbell('legacy-flag'));
-    assert.deepEqual(fixture.delivered, ['legacy-flag']);
+test('only new_call on the private user topic delivers Broadcast commands', async () => {
+    const f = makeChannel(RemoteChannel, ['broadcast']);
+    f.rows[0].metadata.execute_via_mqtt = false;
+    const listeners = new Map();
+    f.channel.client.channel = (topic, { config }) => {
+        assert.equal(topic, 'user:owner');
+        assert.equal(config.private, true);
+        return {
+            on(type, { event }, handler) {
+                assert.equal(type, 'broadcast');
+                listeners.set(event, handler);
+                return this;
+            },
+            subscribe(callback) {
+                queueMicrotask(() => callback('SUBSCRIBED'));
+                return this;
+            },
+        };
+    };
+    f.channel.markChannelReady = async () => true;
+    f.channel.trackPresence = async () => {};
+    await f.channel.createChannel();
+    assert.deepEqual([...listeners.keys()], ['new_call']);
+    listeners.get('new_call')({ payload: broadcast('broadcast') });
+    await waitUntil(() => f.delivered.length === 1, 1000, 'Broadcast delivers the call');
+    assert.deepEqual(f.delivered, ['broadcast']);
 });
 
-test('execution on: a Broadcast doorbell is only observed and MQTT runs the call', async () => {
-    setFlags(true, true);
-    const fixture = makeChannel(RemoteChannel, ['call-on']);
-    await fixture.channel.onBroadcastDoorbell(doorbell('call-on'));
-    assert.deepEqual(fixture.table.claimRequests, [], 'Broadcast does not claim');
-    assert.equal(fixture.rows[0].status, 'pending');
-    await fixture.channel.onMqttDoorbell(doorbell('call-on'));
-    assert.deepEqual(fixture.delivered, ['call-on']);
-    assert.equal(fixture.rows[0].status, 'executing');
+test('Broadcast cannot take over a call assigned to MQTT when MQTT is down', async () => {
+    const f = makeChannel(RemoteChannel, ['mqtt-down']);
+    f.rows[0].metadata.execute_via_mqtt = true;
+    f.channel.mqttReady = false;
+    await f.channel.onBroadcastDoorbell(broadcast('mqtt-down'));
+    assert.deepEqual(f.table.claimRequests, ['mqtt-down']);
+    assert.equal(f.rows[0].status, 'pending');
+    assert.deepEqual(f.delivered, []);
 });
 
-test('execution on, MQTT down: Broadcast still only observes (no takeover)', async () => {
-    setFlags(true, true);
-    const fixture = makeChannel(RemoteChannel, ['call-mqtt-down']);
-    fixture.channel.mqttReady = false;
-    await fixture.channel.onBroadcastDoorbell(doorbell('call-mqtt-down'));
-    assert.deepEqual(fixture.table.claimRequests, []);
-});
-
-test('execution on with transport off: Broadcast keeps running calls', async () => {
-    setFlags(false, true);
-    const fixture = makeChannel(RemoteChannel, ['call-transport-off']);
-    await fixture.channel.onBroadcastDoorbell(doorbell('call-transport-off'));
-    assert.deepEqual(fixture.delivered, ['call-transport-off']);
-});
-
-test('execution on: the doorbell field cannot override the rollout', async () => {
-    setFlags(true, false);
-    const fixture = makeChannel(RemoteChannel, ['call-field']);
-    await fixture.channel.onMqttDoorbell({ ...doorbell('call-field'), IS_MQTT_EXECUTION_ENABLED: true });
-    assert.deepEqual(fixture.table.claimRequests, []);
-});
-
-test('if MQTT and Broadcast both ring with execution on, MQTT runs the call once', async () => {
-    setFlags(true, true);
-    const fixture = makeChannel(RemoteChannel, ['call-both']);
+test('concurrent notifications dispatch exactly once through the selected route', async () => {
+    const f = makeChannel(RemoteChannel, ['both']);
+    f.rows[0].metadata.execute_via_mqtt = true;
     await Promise.all([
-        fixture.channel.onMqttDoorbell(doorbell('call-both')),
-        fixture.channel.onBroadcastDoorbell(doorbell('call-both')),
+        f.channel.onBroadcastDoorbell(broadcast('both')),
+        f.channel.onMqttDoorbell({ ...doorbell('both'), execute_via_mqtt: true }),
     ]);
-    assert.deepEqual(fixture.delivered, ['call-both']);
+    assert.deepEqual(f.table.claimRequests, ['both', 'both']);
+    assert.deepEqual(f.delivered, ['both']);
 });
 
 test('in shadow mode a fresh MQTT subscription can scan while Broadcast is ready', async () => {
@@ -183,42 +179,54 @@ test('a receiver that stopped itself is replaced; a failure from an old receiver
 
 const broadcastDown = fixture => Object.assign(fixture.channel, { channel: { state: 'errored' }, channelReady: false });
 
-test('when MQTT runs calls, a ready MQTT connection can recover calls with Broadcast down', async () => {
+test('Broadcast reconnect recovers both routes with cached MQTT execution and MQTT offline', async () => {
     setFlags(true, true);
-    const fixture = makeChannel(RemoteChannel, ['mqtt-only-1', 'mqtt-only-2']);
-    broadcastDown(fixture);
-    fixture.channel.mqttReady = true;
-    fixture.channel.recoverAfterMqttChange('after MQTT connected');
-    await waitUntil(() => fixture.delivered.length === 2, 10_000, 'both calls are delivered over MQTT alone');
+    const f = makeChannel(RemoteChannel, ['missed-mqtt', 'missed-broadcast']);
+    f.rows[0].metadata = { execute_via_mqtt: true };
+    f.rows[1].metadata = { execute_via_mqtt: false };
+    f.channel.mqttReady = false;
+    f.channel.queueStatusWrite = async () => true;
+    await f.channel.markChannelReady();
+    await waitUntil(() => f.delivered.length === 2, 1_000, 'Broadcast reconnect recovers both pending calls');
+    assert.deepEqual(f.delivered, ['missed-mqtt', 'missed-broadcast']);
 });
 
-test('when MQTT runs calls, a ready Broadcast connection cannot recover calls while MQTT is down', async () => {
-    setFlags(true, true);
-    const fixture = makeChannel(RemoteChannel, ['blocked']);
-    fixture.channel.mqttReady = false;
-    await fixture.channel.recoverPendingCalls();
-    assert.deepEqual(fixture.table.scans, []);
-});
-
-test('when Broadcast runs calls, a ready MQTT connection cannot recover calls while Broadcast is down', async () => {
-    for (const [transport, execution] of [[true, false], [false, true], [false, false]]) {
+test('MQTT reconnect recovers missed calls with Broadcast offline regardless of cached flags', async () => {
+    for (const [transport, execution] of [[true, true], [true, false], [false, true], [false, false]]) {
         setFlags(transport, execution);
-        const fixture = makeChannel(RemoteChannel, ['blocked']);
-        broadcastDown(fixture);
-        fixture.channel.mqttReady = true;
-        await fixture.channel.recoverPendingCalls();
-        assert.deepEqual(fixture.table.scans, [], `transport=${transport}, execution=${execution}`);
+        const f = makeChannel(RemoteChannel, ['missed']);
+        broadcastDown(f);
+        f.channel.mqttReady = true;
+        f.channel.recoverAfterMqttChange('after MQTT connected');
+        await waitUntil(() => f.delivered.length === 1, 1_000, `transport=${transport}, execution=${execution}`);
+        assert.deepEqual(f.delivered, ['missed']);
     }
 });
 
-test('both execution transports require a live local executor before scanning', async () => {
-    for (const execution of [true, false]) {
-        setFlags(true, execution);
-        const fixture = makeChannel(RemoteChannel, ['blocked']);
-        fixture.channel.mqttReady = true;
-        fixture.channel.localExecutorProbe = () => false;
-        await fixture.channel.recoverPendingCalls();
-        assert.deepEqual(fixture.table.scans, []);
+test('recovery and both notifications together dispatch the call once', async () => {
+    for (const mqtt of [false, true]) {
+        setFlags(true, !mqtt);
+        const f = makeChannel(RemoteChannel, ['race']);
+        f.rows[0].metadata.execute_via_mqtt = mqtt;
+        const release = f.table.holdClaims();
+        const recovery = f.channel.recoverPendingCalls();
+        const notification = f.channel.onBroadcastDoorbell(broadcast('race'));
+        const message = f.channel.onMqttDoorbell({ ...doorbell('race'), execute_via_mqtt: mqtt });
+        // Let the pending scan see the row before either claim can change its status.
+        await new Promise(resolve => setImmediate(resolve));
+        release();
+        await Promise.all([recovery, notification, message]);
+        assert.deepEqual(f.table.claimRequests, mqtt ? ['race', 'race', 'race'] : ['race', 'race']);
+        assert.deepEqual(f.delivered, ['race']);
+    }
+});
+
+test('recovery requires an active session and a live local executor', async () => {
+    for (const blocked of [{ localExecutorProbe: () => false }, { shuttingDown: true }, { sessionLost: true }, { handlingSignedOut: true }]) {
+        const f = makeChannel(RemoteChannel, ['blocked']);
+        Object.assign(f.channel, { mqttReady: true }, blocked);
+        await f.channel.recoverPendingCalls();
+        assert.deepEqual(f.table.scans, []);
     }
 });
 

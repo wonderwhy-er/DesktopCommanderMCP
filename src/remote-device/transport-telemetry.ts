@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { captureTransport } from '../utils/capture.js';
-import type { BroadcastDoorbell } from './remote-channel.js';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const PROCESS_ID = randomUUID();
@@ -15,7 +14,7 @@ export type TransportOutcome = typeof OUTCOMES[number];
 type TransportObservation = {
     stage: string;
     callId: string;
-    payload?: BroadcastDoorbell;
+    payload?: { call_id: string; device_id: string; user_id?: string };
     deviceId: string | null | undefined;
     userId: string | undefined;
     transport?: 'broadcast' | 'mqtt';

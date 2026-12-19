@@ -33,23 +33,17 @@ const started = receiver.start();
 client.emit('connect');
 await started;
 const topic = mqttDoorbellTopic('owner', 'device');
-const valid = { call_id: 'call-1', user_id: 'owner', device_id: 'device' };
-const routed = { ...valid, execute_via_broadcast: false, execute_via_mqtt: true };
+const ids = { call_id: 'call-1', user_id: 'owner', device_id: 'device' };
+const routed = { ...ids, execute_via_mqtt: true };
 const invalid = [
     'null', 'true', '42', '""', '[]', '{}', '{',
-    JSON.stringify({ ...valid, user_id: 'foreign' }),
-    JSON.stringify({ ...valid, device_id: 'foreign' }),
-    JSON.stringify({ ...valid, call_id: '../bad' }),
-    JSON.stringify({ ...valid, extra: 'unexpected' }),
-    JSON.stringify({ ...valid, IS_MQTT_EXECUTION_ENABLED: 'true' }),
-    JSON.stringify({ ...valid, IS_MQTT_EXECUTION_ENABLED: null }),
-    JSON.stringify({ ...valid, execute_via_mqtt: true }),
-    JSON.stringify({ ...valid, execute_via_broadcast: false }),
-    JSON.stringify({ ...routed, execute_via_broadcast: null }),
+    JSON.stringify(ids),
+    JSON.stringify({ ...routed, call_id: '../bad' }),
+    JSON.stringify({ ...routed, extra: 'unexpected' }),
+    JSON.stringify({ ...ids, extra: true }),
+    JSON.stringify({ ...routed, execute_via_mqtt: null }),
     JSON.stringify({ ...routed, execute_via_mqtt: 'true' }),
-    JSON.stringify({ ...routed, execute_via_broadcast: true }),
-    JSON.stringify({ ...routed, execute_via_mqtt: false }),
-    JSON.stringify({ ...routed, IS_MQTT_EXECUTION_ENABLED: false }),
+    JSON.stringify({ ...routed, execute_via_mqtt: 1 }),
     JSON.stringify({ ...routed, tool_name: 'unexpected' }),
     JSON.stringify({ ...routed, user_id: 'foreign' }),
     JSON.stringify({ ...routed, device_id: 'foreign' }),
@@ -59,14 +53,11 @@ for (const raw of invalid) {
     assert.equal(deliveries.length, 0, 'invalid payload must not reach the handler');
 }
 for (const [target, retain] of [[`${topic}/foreign`, false], [topic, true]]) {
-    client.emit('message', target, Buffer.from(JSON.stringify(valid)), { retain });
+    client.emit('message', target, Buffer.from(JSON.stringify(routed)), { retain });
 }
 assert.equal(malformed, invalid.length + 2);
 assert.equal(deliveries.length, 0);
-const accepted = [
-    valid, { ...valid, IS_MQTT_EXECUTION_ENABLED: false }, { ...valid, IS_MQTT_EXECUTION_ENABLED: true },
-    routed, { ...valid, execute_via_broadcast: true, execute_via_mqtt: false },
-];
+const accepted = [routed, { ...ids, execute_via_mqtt: false }];
 for (const payload of accepted) {
     client.emit('message', topic, Buffer.from(JSON.stringify(payload)), { retain: false });
 }

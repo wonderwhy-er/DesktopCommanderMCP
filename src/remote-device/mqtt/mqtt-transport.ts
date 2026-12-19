@@ -4,38 +4,15 @@ import { connect, type IClientOptions, type MqttClient } from "mqtt";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CONNECT_TIMEOUT_MS = 10_000;
 
-// Older publishers omit both route fields. Their optional legacy flag is never used for execution.
-type LegacyDoorbellExecution = {
-	execute_via_broadcast?: never;
-	execute_via_mqtt?: never;
-	IS_MQTT_EXECUTION_ENABLED?: boolean;
-};
-
-export type DoorbellExecution =
-	| LegacyDoorbellExecution
-	| { execute_via_broadcast: true; execute_via_mqtt: false }
-	| { execute_via_broadcast: false; execute_via_mqtt: true };
-
-/** Both transports require exactly one selected route. Only a fully absent pair is legacy. */
-export function validDoorbellExecution(payload: DoorbellExecution): boolean {
-	if (!("execute_via_broadcast" in payload) && !("execute_via_mqtt" in payload)) {
-		return !("IS_MQTT_EXECUTION_ENABLED" in payload) || typeof payload.IS_MQTT_EXECUTION_ENABLED === "boolean";
-	}
-	return !("IS_MQTT_EXECUTION_ENABLED" in payload) &&
-		typeof payload.execute_via_broadcast === "boolean" &&
-		typeof payload.execute_via_mqtt === "boolean" &&
-		payload.execute_via_broadcast !== payload.execute_via_mqtt;
-}
-
-export type MqttDoorbell = DoorbellExecution & {
+export type MqttDoorbell = {
 	call_id: string;
 	user_id: string;
 	device_id: string;
+	execute_via_mqtt: boolean;
 };
 
 const MQTT_DOORBELL_FIELDS = new Set([
-	"call_id", "user_id", "device_id",
-	"execute_via_broadcast", "execute_via_mqtt", "IS_MQTT_EXECUTION_ENABLED",
+	"call_id", "user_id", "device_id", "execute_via_mqtt",
 ]);
 
 export interface MqttConfig {
@@ -231,7 +208,7 @@ export class MqttTransport {
 					!ID.test(payload.call_id) ||
 					payload.user_id !== this.userId ||
 					payload.device_id !== this.deviceId ||
-					!validDoorbellExecution(payload) ||
+					typeof payload.execute_via_mqtt !== "boolean" ||
 					Object.keys(payload).some(key => !MQTT_DOORBELL_FIELDS.has(key))
 				) {
 					invalid();

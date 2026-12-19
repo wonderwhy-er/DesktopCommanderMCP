@@ -8,9 +8,9 @@ process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
 const { RemoteChannel } = await import('../dist/remote-device/remote-channel.js');
 const { rolloutManager } = await import('../dist/remote-device/rollouts.js');
 const { VERSION } = await import('../dist/version.js');
-const enabled = { MQTT_V2_TRANSPORT_ENABLED: true };
-const disabled = { MQTT_V2_TRANSPORT_ENABLED: false };
-const baseCapabilities = { doorbell_execution_v2: true, review_once_v1: true, app_version: VERSION };
+const enabled = { DEVICE_MQTT_V2_TRANSPORT_ENABLED: true };
+const disabled = { DEVICE_MQTT_V2_TRANSPORT_ENABLED: false };
+const baseCapabilities = { review_once_v1: true, app_version: VERSION };
 const settle = () => new Promise(setImmediate);
 
 function fixture(t) {
@@ -54,7 +54,7 @@ function fixture(t) {
         get enrollments() { return enrollments; }, get broadcasts() { return broadcasts; } };
 }
 
-for (const rollouts of [{}, disabled, { MQTT_TRANSPORT_ENABLED: true }]) {
+for (const rollouts of [{}, disabled]) {
     await test(`startup keeps MQTT off for ${JSON.stringify(rollouts)}`, async t => {
         rolloutManager.update(rollouts);
         const f = fixture(t);
@@ -64,7 +64,7 @@ for (const rollouts of [{}, disabled, { MQTT_TRANSPORT_ENABLED: true }]) {
         assert.equal(f.enrollments, 0, 'the startup flag check still prevents enrollment');
         assert.equal(f.starts, 0);
         assert.equal(f.broadcasts, 1);
-        assert.deepEqual(f.capabilities, [baseCapabilities], 'registration advertises per-call routing without MQTT');
+        assert.deepEqual(f.capabilities, [baseCapabilities], 'registration omits MQTT readiness while the receiver is off');
     });
 }
 
@@ -84,6 +84,33 @@ await test('registration skips MQTT when the server loaded the flag as false', a
     rolloutManager.update(enabled);
     await f.channel.mqttLifecycle;
     assert.equal(f.starts, 1, 'the listener still starts MQTT when the flag later becomes true');
+});
+
+await test('only the device transport rollout starts or stops the receiver', async t => {
+    rolloutManager.update(disabled);
+    const f = fixture(t);
+    await f.channel.registerDevice({}, 'device', 'fixture', () => {});
+    await f.channel.mqttLifecycle;
+    const update = t.mock.method(f.channel, 'updateMqttTransport');
+    const publishing = { BACKEND_MQTT_V2_TRANSPORT_ENABLED: true };
+    const execution = { MQTT_V2_ON_DEVICE_EXECUTION_ENABLED: true };
+
+    rolloutManager.update({ ...disabled, ...publishing });
+    rolloutManager.update({ ...disabled, ...publishing, ...execution });
+    assert.equal(update.mock.callCount(), 0);
+
+    rolloutManager.update({ ...enabled, ...publishing, ...execution });
+    await f.channel.mqttLifecycle;
+    assert.equal(f.starts, 1);
+    rolloutManager.update({ ...enabled, ...execution });
+    rolloutManager.update(enabled);
+    assert.equal(update.mock.callCount(), 1);
+    assert.equal(f.stops, 0);
+
+    rolloutManager.update(disabled);
+    await f.channel.mqttLifecycle;
+    assert.equal(update.mock.callCount(), 2);
+    assert.equal(f.stops, 1);
 });
 
 await test('a running device starts and stops MQTT and updates its saved capabilities', async t => {
@@ -125,12 +152,11 @@ await test('the first Broadcast call after rollback runs once and stops the regi
     assert.equal(f.starts, 1);
 
     const rollouts = { ...disabled, MQTT_V2_ON_DEVICE_EXECUTION_ENABLED: false };
-    const calls = makeCallsTable([{ id: 'rollback', device_id: 'device', status: 'pending', metadata: { rollouts } }]);
+    const calls = makeCallsTable([{ id: 'rollback', device_id: 'device', status: 'pending', metadata: { rollouts, execute_via_mqtt: false } }]);
     const from = f.channel.client.from;
     f.channel.client.from = table => table === 'mcp_remote_calls' ? calls.from(table) : from(table);
     await f.channel.onBroadcastDoorbell({
         call_id: 'rollback', device_id: 'device', tool_name: 'read_file',
-        execute_via_broadcast: true, execute_via_mqtt: false,
     });
     await f.channel.mqttLifecycle;
     assert.deepEqual(delivered, ['rollback']);

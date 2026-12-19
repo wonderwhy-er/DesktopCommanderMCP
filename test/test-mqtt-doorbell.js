@@ -14,9 +14,7 @@ for (const key of Object.keys(process.env)) if (key.startsWith('MQTT_')) delete 
 process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
 const { RemoteChannel } = await import('../dist/remote-device/remote-channel.js');
 const { rolloutManager } = await import('../dist/remote-device/rollouts.js');
-rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: true });
-/** Transport on; execution on means MQTT runs calls and Broadcast only observes. */
-const setExecution = on => rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: true, MQTT_V2_ON_DEVICE_EXECUTION_ENABLED: on });
+rolloutManager.update({ DEVICE_MQTT_V2_TRANSPORT_ENABLED: true });
 const { MCPDevice } = await import('../dist/remote-device/device.js');
 const { MqttTransport, createMqttConfig, mqttDoorbellTopic } = await import('../dist/remote-device/mqtt/mqtt-transport.js');
 const { configManager } = await import('../dist/config-manager.js');
@@ -91,7 +89,12 @@ const channels = [];
 let publisher;
 let pendingReceiver;
 let malformed = 0;
-const bell = id => ({ call_id: id, user_id: 'owner', device_id: 'device' });
+const bell = (id, executeViaMqtt = true) => ({
+    call_id: id, user_id: 'owner', device_id: 'device', execute_via_mqtt: executeViaMqtt,
+});
+const broadcastBell = id => ({
+    call_id: id, device_id: 'device', tool_name: 'read_file',
+});
 
 function fixture({ failClaims = 0 } = {}) {
     const rows = new Map();
@@ -127,16 +130,21 @@ function fixture({ failClaims = 0 } = {}) {
                         }
                         const row = rows.get(filters.id);
                         if (update?.status === 'executing') {
-                            if (selected !== 'id') assert.equal(filters.device_id, 'device');
+                            assert.equal(selected, '*');
+                            assert.equal(filters.device_id, 'device');
                             assert.equal(filters.status, 'pending');
                             if (failClaims > 0) {
                                 failClaims--;
                                 return { data: null, error: { message: 'claim unavailable' } };
                             }
+                            const route = filters['metadata->>execute_via_mqtt'];
+                            if (route !== undefined && String(row?.metadata?.execute_via_mqtt) !== route) {
+                                return { data: [], error: null };
+                            }
                             const claimed = row && row.status === 'pending' && row.device_id === 'device' && Date.parse(row.timeout_at) > Date.now();
                             if (!claimed) return { data: [], error: null };
                             Object.assign(row, update);
-                            return { data: [selected === 'id' ? { id: row.id } : { ...row }], error: null };
+                            return { data: [{ ...row }], error: null };
                         }
                         if (row && update) Object.assign(row, update);
                         return { data: selected ? row : null, error: null };
@@ -151,8 +159,9 @@ function fixture({ failClaims = 0 } = {}) {
         desktop: { callClientTool: async (_tool, args) => { executed.push(args); return { content: [] }; } },
     });
     channel.onToolCall = payload => device.handleNewToolCall(payload);
-    const add = (id, transport = 'broadcast_v1') => rows.set(id, { id, device_id: 'device', user_id: 'owner', status: 'pending',
-        timeout_at: new Date(Date.now() + 60_000).toISOString(), tool_name: 'read_file', tool_args: { id }, metadata: transport ? { transport } : {} });
+    const add = (id, mqtt = false) => rows.set(id, { id, device_id: 'device', user_id: 'owner', status: 'pending',
+        timeout_at: new Date(Date.now() + 60_000).toISOString(), tool_name: 'read_file', tool_args: { id },
+        metadata: { transport: 'broadcast_v1', execute_via_mqtt: mqtt } });
     return { channel, rows, operations, capabilities, executed, add };
 }
 
@@ -164,7 +173,7 @@ try {
     assert.equal(f.channel.isReachable(), true);
     assert.equal(f.capabilities.at(-1).transport_mqtt_v1, true);
     assert.deepEqual(Object.keys(f.capabilities.at(-1)).sort(), [
-        'app_version', 'doorbell_execution_v2', 'review_once_v1', 'transport_mqtt_v1',
+        'app_version', 'review_once_v1', 'transport_mqtt_v1',
     ]);
     publisher = await connectAsync(url, tlsOptions);
     const topic = mqttDoorbellTopic('owner', 'device');
@@ -175,21 +184,12 @@ try {
         if (packet.cmd === 'publish') devicePublications.push(packet.topic);
     });
 
-    // Legacy notifications use the rollout and ignore the old MQTT field. Routed notifications
-    // select the transport even when the device still has the opposite rollout.
     // Two copies of one packet run the call once and the result is written to its database row.
-    for (const [execution, field] of [[false, undefined], [false, true], [true, undefined], [true, false], [false, 'v2'], [true, 'v2']]) {
-        setExecution(field === 'v2' ? !execution : execution);
-        const id = `mqtt-${execution}-${field}`;
-        f.add(id);
+    for (const execution of [false, true]) {
+        const id = `mqtt-${execution}`;
+        f.add(id, execution);
         f.rows.get(id).metadata.origin_instance = 'backend';
-        const payload = bell(id);
-        if (field === 'v2') {
-            payload.execute_via_broadcast = !execution;
-            payload.execute_via_mqtt = execution;
-        } else if (field !== undefined) {
-            payload.IS_MQTT_EXECUTION_ENABLED = field;
-        }
+        const payload = bell(id, execution);
         const executionsBefore = f.executed.length;
         await Promise.all([send(payload), send(payload)]);
         await until(() => events.filter(event => event.params.call_id === id && event.name === 'received_from_backend').length === 2);
@@ -199,7 +199,7 @@ try {
             assert.equal(event.params.operation, 'mqtt_command');
             assert.equal(event.params.outcome, execution ? 'selected' : 'observed');
             assert.equal(event.params.device_id, 'device');
-            assert.equal('IS_MQTT_EXECUTION_ENABLED' in event.params, false);
+            assert.equal('execute_via_mqtt' in event.params, false);
             assert.ok(Number.isFinite(Date.parse(event.params.timestamp_utc)));
         }
         if (!execution) {
@@ -207,13 +207,13 @@ try {
             await new Promise(resolve => setTimeout(resolve, 50));
             assert.equal(f.rows.get(id).status, 'pending', 'execution off: MQTT does not claim the call');
         }
-        await f.channel.onBroadcastDoorbell(payload);
+        await f.channel.onBroadcastDoorbell(broadcastBell(id));
         await until(() => events.some(event => event.params.call_id === id &&
             event.name === 'received_from_backend' && event.params.transport === 'broadcast'));
         const broadcast = events.find(event => event.params.call_id === id &&
             event.name === 'received_from_backend' && event.params.transport === 'broadcast');
         assert.equal(broadcast.params.operation, 'broadcast_command');
-        assert.equal(broadcast.params.outcome, execution ? 'observed' : 'selected');
+        assert.equal(broadcast.params.outcome, 'observed');
         await until(() => f.rows.get(id).status === 'completed');
         assert.deepEqual(f.rows.get(id).result, { content: [] });
         assert.equal(f.executed.length, executionsBefore + 1, 'the call runs once');
@@ -223,54 +223,53 @@ try {
         assert.equal(claim.params.outcome, claim.params.claimed_by);
     }
 
-    // Fail all three initial claims. The read-back finds the call still pending.
+    // After three failed writes, only a confirmed final claim can start execution.
     for (const source of ['recovery', 'broadcast', 'mqtt']) {
-        setExecution(source === 'mqtt');
         const fallback = fixture({ failClaims: 3 });
         fallback.channel.sleep = async () => {};
         const id = `fallback-${source}`;
-        fallback.add(id);
+        fallback.add(id, source === 'mqtt');
         if (source === 'recovery') await fallback.channel.recoverPendingCalls();
-        if (source === 'broadcast') await fallback.channel.onBroadcastDoorbell(bell(id));
+        if (source === 'broadcast') await fallback.channel.onBroadcastDoorbell(broadcastBell(id));
         if (source === 'mqtt') await fallback.channel.onMqttDoorbell(bell(id));
         await until(() => events.some(event => event.params.call_id === id && event.name === 'tool_call_completed'));
+        const attempts = fallback.operations.filter(op => op.update?.status === 'executing');
+        assert.equal(attempts.length, 4, 'one initial claim, two delayed retries and a final attempt');
+        for (const { filters } of attempts) {
+            assert.equal(filters['metadata->>execute_via_mqtt'], source === 'recovery' ? undefined : String(source === 'mqtt'));
+        }
         assert.deepEqual(fallback.executed, [{ id }]);
-        assert.deepEqual(claims(id), [source], 'the fallback claim must retain the original route');
+        assert.deepEqual(claims(id), [source], 'the last claim must retain the original route');
         const claim = events.find(event => event.params.call_id === id && event.name === 'call_claimed');
         assert.equal(claim.params.outcome, source);
         assert.equal(claim.params.operation, 'claim_call');
     }
 
-    setExecution(true);
-
-    // If even the fallback write fails, the device still executes without a confirmed claim.
+    // Exhausting the retries must never run a tool or write a result.
     const unconfirmed = fixture({ failClaims: Infinity });
     unconfirmed.channel.sleep = async () => {};
-    unconfirmed.add('unconfirmed');
+    unconfirmed.add('unconfirmed', true);
     await unconfirmed.channel.onMqttDoorbell(bell('unconfirmed'));
-    await until(() => events.some(event => event.params.call_id === 'unconfirmed' && event.name === 'tool_call_completed'));
-    assert.deepEqual(unconfirmed.executed, [{ id: 'unconfirmed' }]);
+    assert.equal(unconfirmed.rows.get('unconfirmed').status, 'pending');
+    assert.deepEqual(unconfirmed.executed, []);
+    assert.ok(!events.some(event => event.params.call_id === 'unconfirmed' && event.name === 'tool_call_completed'));
     assert.deepEqual(claims('unconfirmed'), []);
 
-    f.add('old-metadata', 'mqtt_v1');
-    await send(bell('old-metadata'));
-    await until(() => f.rows.get('old-metadata').status === 'completed');
-    await f.channel.recoverPendingCalls();
-    assert.equal(f.executed.filter(args => args.id === 'old-metadata').length, 1,
-        'the call runs once regardless of transport metadata');
-
-    for (const source of ['legacy', 'recovery', 'mqtt']) {
+    for (const source of ['broadcast', 'recovery', 'mqtt']) {
         const id = `result-${source}`;
-        f.add(id, source === 'legacy' ? null : 'broadcast_v1');
+        f.add(id, source === 'mqtt');
         f.rows.get(id).metadata.origin_instance = 'backend';
         if (source === 'recovery') await f.channel.recoverPendingCalls();
+        else if (source === 'broadcast') await f.channel.onBroadcastDoorbell(broadcastBell(id));
         else await send(bell(id));
         await until(() => f.rows.get(id).status === 'completed');
+        await f.channel.recoverPendingCalls();
+        assert.equal(f.executed.filter(args => args.id === id).length, 1, 'recovery never reruns a completed call');
         assert.deepEqual(f.rows.get(id).result, { content: [] });
         await until(() => events.some(event => event.params.call_id === id && event.name === 'tool_call_completed'));
         const completion = events.find(event => event.params.call_id === id && event.name === 'tool_call_completed');
         assert.equal(completion.params.outcome, 'success');
-        assert.equal('IS_MQTT_EXECUTION_ENABLED' in completion.params, false);
+        assert.equal('execute_via_mqtt' in completion.params, false);
     }
     assert.ok(!events.some(event => event.name === 'device_call_received'));
 
@@ -290,12 +289,12 @@ try {
         assert.deepEqual(events.filter(event => event.name.startsWith('publish_from_device')), []);
     });
 
-    f.add('expired');
+    f.add('expired', true);
     f.rows.get('expired').timeout_at = new Date(Date.now() - 1000).toISOString();
     const executionsBeforeExpiry = f.executed.length;
     await send(bell('expired'));
     await until(() => events.some(event => event.params.call_id === 'expired'));
-    await f.channel.onBroadcastDoorbell(bell('expired'));
+    await f.channel.onBroadcastDoorbell(broadcastBell('expired'));
     assert.equal(f.rows.get('expired').status, 'pending', 'the durable row controls expiry');
     assert.equal(f.executed.length, executionsBeforeExpiry, 'an expired row cannot execute through a valid envelope');
 
@@ -309,8 +308,8 @@ try {
         { call_id: valid.call_id, user_id: valid.user_id, device_id: valid.device_id, expires_at: new Date(Date.now() + 60_000).toISOString() },
         { ...valid, notification_id: 'malformed:mqtt:1' }, { ...valid, attempt_number: 1 },
         { ...valid, notification_id: 'malformed:mqtt:1', attempt_number: 1 },
-        { ...valid, IS_MQTT_EXECUTION_ENABLED: 'true' },
-        { ...valid, IS_MQTT_EXECUTION_ENABLED: null }, 'x'.repeat(1025)];
+        { call_id: valid.call_id, user_id: valid.user_id, device_id: valid.device_id },
+        { ...valid, execute_via_mqtt: 'true' }, 'x'.repeat(1025)];
     for (const payload of invalid) await send(payload);
     await until(() => malformed === invalid.length);
     assert.equal(f.operations.length, operationsBeforeMalformed);
@@ -323,14 +322,13 @@ try {
     disconnectedClient.stream.destroy();
     await until(() => !f.channel.mqttReady);
     assert.equal(f.channel.isReachable(), true, 'an MQTT outage does not withdraw healthy Broadcast');
-    setExecution(false);
     f.add('while-mqtt-disconnected');
-    await f.channel.onBroadcastDoorbell(bell('while-mqtt-disconnected'));
+    await f.channel.onBroadcastDoorbell(broadcastBell('while-mqtt-disconnected'));
     await until(() => f.rows.get('while-mqtt-disconnected').status === 'completed');
     await until(() => claims('while-mqtt-disconnected').length === 1);
     assert.deepEqual(claims('while-mqtt-disconnected'), ['broadcast']);
     assert.ok(!events.some(event => event.params.call_id === 'malformed'), 'malformed messages produced no receipts');
-    f.add('missed-while-disconnected');
+    f.add('missed-while-disconnected', true);
     // Allow the specified 10-second retry delay plus time for the local TLS handshake.
     await until(() => f.channel.mqttReady, 15_000);
     assert.notEqual(f.channel.mqttReceiver, receiver, 'the retry creates a fresh receiver');
@@ -339,8 +337,7 @@ try {
     await until(() => f.rows.get('missed-while-disconnected').status === 'completed');
     await until(() => claims('missed-while-disconnected').length === 1);
     assert.deepEqual(claims('missed-while-disconnected'), ['recovery']);
-    setExecution(true);
-    f.add('reconnected');
+    f.add('reconnected', true);
     await send(bell('reconnected'));
     await until(() => f.rows.get('reconnected').status === 'completed');
 
@@ -352,7 +349,7 @@ try {
             select: () => new Promise(resolve => { resolveClaim = resolve; }) };
         return query;
     } };
-    const claim = race.channel.onDoorbell(bell('race'));
+    const claim = race.channel.onMqttDoorbell(bell('race'));
     await race.channel.unsubscribe();
     resolveClaim({ data: [{ id: 'race', device_id: 'device' }], error: null });
     await claim;
@@ -363,7 +360,7 @@ try {
     assert.equal(f.channel.mqttReceiver, null);
     const afterStop = f.operations.length;
     await f.channel.onMqttDoorbell(bell('stopped'));
-    await f.channel.onBroadcastDoorbell(bell('stopped'));
+    await f.channel.onBroadcastDoorbell(broadcastBell('stopped'));
     assert.equal(f.operations.length, afterStop);
 
     pendingReceiver = new MqttTransport(config, 'owner', 'pending-device', async () => {}, async () => {});
