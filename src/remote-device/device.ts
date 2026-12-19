@@ -730,6 +730,7 @@ export class MCPDevice {
     }
 
     async handleNewToolCall(payload: any) {
+        if (payload.claimed !== true) return;
         const toolCall = payload.new;
         // Expect toolCall to include a device_id field used to route calls to this device instance.
         const { id: call_id, tool_name, tool_args, device_id, metadata = {} } = toolCall;
@@ -746,8 +747,7 @@ export class MCPDevice {
 
         console.log(`🔧 Received tool call ${call_id}: ${tool_name} ${JSON.stringify(tool_args)} metadata: ${JSON.stringify(metadata)}`);
 
-        // Claim locally first so duplicate deliveries cannot execute a call twice
-        // in this process, even if the database claim below fails open.
+        // Guard against accidental duplicate dispatch of an already claimed row.
         if (this.seenCallIds.has(call_id)) {
             console.debug('[DEBUG] Duplicate delivery for call already handled here, skipping:', call_id);
             return;
@@ -755,20 +755,7 @@ export class MCPDevice {
         this.rememberCallId(call_id);
 
         let result;
-        let operation: 'claim_call' | 'call_tool' = 'claim_call';
         try {
-            // DB claim second — keeps the row state machine honest, gives
-            // cross-restart/cross-process protection, and is observable. It may
-            // fail open (returns true on a transient write error); the local
-            // guard above is what makes execution exactly-once. The doorbell
-            // path claims before dispatch and marks the payload `claimed`.
-            const claimed = payload.claimed === true || await this.remoteChannel.markCallExecuting(call_id, payload.source);
-            if (!claimed) {
-                // markCallExecuting already logged the duplicate-delivery skip.
-                return;
-            }
-
-            operation = 'call_tool';
             // Handle 'ping' tool specially
             if (tool_name === 'ping') {
                 result = {
@@ -798,7 +785,7 @@ export class MCPDevice {
         } catch (error: any) {
             console.error(`❌ Tool call ${tool_name} failed:`, error?.message);
             const timedOut = error?.code === ErrorCode.RequestTimeout || error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError';
-            observeTransport({ stage: 'tool_call_completed', operation, outcome: timedOut ? 'timeout' : 'exception', ...observation });
+            observeTransport({ stage: 'tool_call_completed', operation: 'call_tool', outcome: timedOut ? 'timeout' : 'exception', ...observation });
             await this.reportToolCallFailure(call_id, tool_name, error);
             return;
         }
@@ -806,7 +793,7 @@ export class MCPDevice {
         console.log(`✅ Tool call ${tool_name} completed:\r\n ${JSON.stringify(result)}`);
 
         const outcome = result?.isError === true ? 'tool_error' : 'success';
-        observeTransport({ stage: 'tool_call_completed', operation, outcome, ...observation });
+        observeTransport({ stage: 'tool_call_completed', operation: 'call_tool', outcome, ...observation });
         try {
             await this.remoteChannel.updateCallResult(call_id, 'completed', result);
         } catch (error: any) {

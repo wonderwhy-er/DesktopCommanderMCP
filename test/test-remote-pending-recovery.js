@@ -22,7 +22,8 @@ function makeClient(rows) {
 
   function matches(row, filters, gtFilters) {
     for (const [key, value] of Object.entries(filters)) {
-      if (row[key] !== value) return false;
+      const actual = key === 'metadata->>execute_via_mqtt' ? String(row.metadata?.execute_via_mqtt) : row[key];
+      if (actual !== value) return false;
     }
     for (const [key, value] of Object.entries(gtFilters)) {
       // Simulate PostgreSQL's special timestamptz literal 'now', using the
@@ -134,7 +135,7 @@ const baseRow = (id, overrides = {}) => ({
   status: 'pending',
   tool_name: 'ping',
   tool_args: {},
-  metadata: {},
+  metadata: { execute_via_mqtt: false },
   created_at: iso(-5_000),
   timeout_at: iso(60_000),
   ...overrides,
@@ -143,13 +144,13 @@ const baseRow = (id, overrides = {}) => ({
 async function runTests() {
   {
     const rows = [
-      baseRow('mqtt', { metadata: { transport: 'mqtt_v1' } }),
-      baseRow('broadcast', { metadata: { transport: 'broadcast_v1' } }),
-      baseRow('legacy'),
+      baseRow('mqtt', { metadata: { execute_via_mqtt: true } }),
+      baseRow('broadcast'),
+      baseRow('missing-route', { metadata: {} }),
     ];
     const { rc, delivered } = makeRemoteChannel(rows);
     await rc.recoverPendingCalls();
-    assert.deepEqual(delivered.map(payload => payload.new.id), ['mqtt', 'broadcast', 'legacy'],
+    assert.deepEqual(delivered.map(payload => payload.new.id), ['mqtt', 'broadcast', 'missing-route'],
       'recovery claims eligible calls regardless of transport metadata');
     assert(rows.every(row => row.status === 'executing'));
     rc.mqttReady = true;
@@ -214,11 +215,6 @@ async function runTests() {
     const claims = client.calls.filter((call) => call.mode === 'update');
     assert(claims.every((call) => call.gtFilters.timeout_at === 'now'),
       'each atomic claim must use the literal PostgreSQL timestamp now');
-
-    // The legacy direct claim path must also use the same database-time guard.
-    assert.equal(await rc.markCallExecuting('already-expired'), false);
-    assert.equal(rows[1].status, 'pending');
-    assert.equal(client.calls.at(-1).gtFilters.timeout_at, 'now');
   }
 
   {

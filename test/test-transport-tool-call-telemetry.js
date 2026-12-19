@@ -16,7 +16,7 @@ const sent = [];
 const eventsOf = callId => sent.flatMap(body => body.events)
     .filter(event => event.params?.call_id === callId);
 
-async function handle(callId, { toolError, claimError, saveThrows = false, toolResult = { content: [{ type: 'text', text: 'ok' }] } } = {}) {
+async function handle(callId, { toolError, saveThrows = false, toolResult = { content: [{ type: 'text', text: 'ok' }] } } = {}) {
     const writes = [];
     const beforeWrite = Date.now();
     const device = new MCPDevice();
@@ -29,10 +29,6 @@ async function handle(callId, { toolError, claimError, saveThrows = false, toolR
     };
     device.remoteChannel = {
         user: { id: 'user-1' },
-        markCallExecuting: async () => {
-            if (claimError) throw claimError;
-            return true;
-        },
         updateCallResult: async (id, status, result) => {
             mock.timers.tick(1); // Give each result write a distinct timestamp from the tool finishing.
             writes.push(`${id}:${status}`);
@@ -41,8 +37,9 @@ async function handle(callId, { toolError, claimError, saveThrows = false, toolR
         },
     };
     await device.handleNewToolCall({
+        claimed: true,
         new: { id: callId, tool_name: 'read_file', tool_args: {}, device_id: DEVICE_ID,
-            metadata: { transport: 'broadcast_v1' } },
+            metadata: { transport: 'broadcast_v1', execute_via_mqtt: false } },
     });
     // Transport delivery is asynchronous even though the device timestamps each event immediately.
     for (let waited = 0; waited < 3000 && !eventsOf(callId).some(event => event.name === 'tool_call_completed'); waited += 20) {
@@ -51,7 +48,7 @@ async function handle(callId, { toolError, claimError, saveThrows = false, toolR
     await new Promise(resolve => setTimeout(resolve, 200));
     const events = eventsOf(callId);
     for (const event of events) {
-        assert.equal('IS_MQTT_EXECUTION_ENABLED' in event.params, false);
+        assert.equal('execute_via_mqtt' in event.params, false);
     }
     for (const body of sent.filter(body => body.events.some(event => event.params?.call_id === callId))) {
         assert.equal(body.telemetry_type, 'transport');
@@ -62,7 +59,7 @@ async function handle(callId, { toolError, claimError, saveThrows = false, toolR
     const { stage, operation, outcome, timestamp_utc, device_id } = terminalEvents[0].params;
     assert.equal(stage, 'tool_call_completed');
     assert.equal(device_id, DEVICE_ID);
-    assert.equal(operation, claimError ? 'claim_call' : 'call_tool');
+    assert.equal(operation, 'call_tool');
     assert.doesNotMatch(JSON.stringify(terminalEvents), /private detail/);
     assert.equal(Date.parse(timestamp_utc), beforeWrite, 'tool completion must precede the result write that publishes it');
     return { outcome, writes };
@@ -105,17 +102,11 @@ try {
     assert.equal(emptyError.outcome, 'exception');
     assert.deepEqual(emptyError.writes, ['empty-error:failed']);
 
-    const claimFails = await handle('claim-fails', { claimError: new Error('private detail') });
-    assert.equal(claimFails.outcome, 'exception');
-    assert.deepEqual(claimFails.writes, ['claim-fails:failed']);
-
     const sdkTimeout = await handle('sdk-timeout', { toolError: new McpError(ErrorCode.RequestTimeout, 'private detail') });
     assert.equal(sdkTimeout.outcome, 'timeout');
     assert.deepEqual(sdkTimeout.writes, ['sdk-timeout:failed']);
     const networkTimeout = await handle('network-timeout', { toolError: Object.assign(new Error('private detail'), { code: 'ETIMEDOUT' }) });
     assert.equal(networkTimeout.outcome, 'timeout');
-    const claimTimeout = await handle('claim-timeout', { claimError: new DOMException('private detail', 'TimeoutError') });
-    assert.equal(claimTimeout.outcome, 'timeout');
 
     const errorReply = await handle('call-error-reply', {
         toolResult: { isError: true, content: [{ type: 'text', text: 'file not found' }] },

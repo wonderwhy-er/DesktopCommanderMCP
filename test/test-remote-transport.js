@@ -58,10 +58,9 @@ const realSetTimeout = globalThis.setTimeout;
 const SETTLE_LIMIT_MS = 30_000;
 
 /** MCPDevice with the network and desktop edges stubbed. */
-function makeDevice({ claimResults = [] } = {}) {
+function makeDevice() {
   const device = new MCPDevice();
   const executed = [];
-  const claims = [...claimResults];
 
   device.deviceId = DEVICE_ID;
   device.desktop = {
@@ -71,20 +70,16 @@ function makeDevice({ claimResults = [] } = {}) {
     },
   };
   device.remoteChannel = {
-    // Default: first delivery claims, later ones lose. Override to model a
-    // transient DB error, which makes the claim return true (fail open).
-    markCallExecuting: async () => (claims.length ? claims.shift() : true),
     updateCallResult: async () => {},
   };
   return { device, executed };
 }
 
 /**
- * Supabase client fake covering both shapes the device uses:
- * `update(...).eq(...)` (awaited) and `select(...).eq(...).maybeSingle()`.
+ * Supabase client fake for conditional claims, readiness writes and pending scans.
  * Records every mcp_devices write in `writes`.
  */
-function makeFakeClient({ row = null, failFetches = 0, failClaims = 0, lostClaims = 0, writeLatencies = [], claimDeviceId = DEVICE_ID } = {}) {
+function makeFakeClient({ row = null, failClaims = 0, lostClaims = 0, writeLatencies = [], claimDeviceId = DEVICE_ID } = {}) {
   const writes = [];
   // Recorded when a write COMPLETES, not when it is issued. `writes` alone
   // cannot test ordering: setOnlineStatus evaluates .update() synchronously
@@ -109,7 +104,8 @@ function makeFakeClient({ row = null, failFetches = 0, failClaims = 0, lostClaim
       const failed = claimAttempts <= failClaims;
       const wantsRow = selected === '*';
       const matches =
-        filters.id === row?.id && filters.status === 'pending' && (!wantsRow || filters.device_id === claimDeviceId);
+        filters.id === row?.id && filters.status === 'pending' && filters.device_id === claimDeviceId &&
+        filters['metadata->>execute_via_mqtt'] === String(row?.metadata?.execute_via_mqtt);
       const committed = !!row && matches && row.status === 'pending' && (!failed || claimAttempts <= lostClaims);
       if (committed) row.status = 'executing';
       lastClaim = { filters: { ...filters }, select: selected };
@@ -122,10 +118,10 @@ function makeFakeClient({ row = null, failFetches = 0, failClaims = 0, lostClaim
         filters[col] = value;
         return builder;
       },
-      // Claims now also guard timeout_at > corrected-now. These transport
-      // tests focus on claim routing/atomicity, so the fake accepts the range
-      // predicate without adding clock behavior of its own.
-      gt: () => builder,
+      gt: (col, value) => {
+        assert(col === 'timeout_at' && value === 'now', 'each claim must exclude expired calls using database time');
+        return builder;
+      },
       select: (cols = '*') => {
         selected = cols;
         return builder;
@@ -139,18 +135,10 @@ function makeFakeClient({ row = null, failFetches = 0, failClaims = 0, lostClaim
     const p = Promise.resolve({ data: null, error: null });
     p.maybeSingle = async () => {
       fetchAttempts++;
-      if (fetchAttempts <= failFetches) {
-        return { data: null, error: { message: 'fetch failed' } };
-      }
       return { data: row, error: null };
     };
-    p.eq = () => result();
-    p.gt = (col, value) => {
-      assert(col === 'timeout_at', 'fallback must filter timeout_at');
-      assert(value === 'now', 'fallback read must compare against database time');
-      return result();
-    };
-    p.select = () => result();
+    p.eq = p.gt = p.order = () => p;
+    p.limit = async () => ({ data: [], error: null });
     return p;
   };
 
@@ -186,9 +174,7 @@ function makeFakeClient({ row = null, failFetches = 0, failClaims = 0, lostClaim
         if (delay > 0) realSetTimeout(settle, delay);
         else settle();
       });
-      // markCallExecuting chains .eq().eq().select() off a single update(), so
-      // this must stay chainable exactly like result() does — returning a bare
-      // promise leaves that chain hanging forever.
+      // Keep status writes chainable for filters and abort signals.
       const chainable = (promise) => {
         promise.eq = () => promise;
         promise.select = () => promise;
@@ -236,6 +222,7 @@ function makeRemoteChannel(opts = {}) {
 }
 
 const payloadFor = (id, deviceId = DEVICE_ID) => ({
+  claimed: true,
   new: {
     id,
     tool_name: 'start_process',
@@ -246,36 +233,24 @@ const payloadFor = (id, deviceId = DEVICE_ID) => ({
 });
 
 // --- 1. Exactly-once under dual delivery ------------------------------------
-// Both transports deliver every call during the transition. The DB claim fails
-// OPEN on a transient error, so the in-memory guard is the real guarantee.
 
-await test('dual delivery of the same call executes the tool exactly once', async () => {
+await test('duplicate dispatch of the same confirmed claim executes the tool once', async () => {
   const { device, executed } = makeDevice();
   await device.handleNewToolCall(payloadFor('call-a'));
-  await device.handleNewToolCall(payloadFor('call-a')); // the other transport
+  await device.handleNewToolCall(payloadFor('call-a'));
   assert(executed.length === 1, `expected 1 execution, got ${executed.length}`);
 });
 
-await test('exactly-once holds when the DB claim fails OPEN for both deliveries', async () => {
-  const { device, executed } = makeDevice({ claimResults: [true, true] });
-  await device.handleNewToolCall(payloadFor('call-b'));
-  await device.handleNewToolCall(payloadFor('call-b'));
-  assert(executed.length === 1, `fail-open claim double-executed: ${executed.length} runs`);
-});
-
-await test('a lost DB claim (another process won) skips execution', async () => {
-  const { device, executed } = makeDevice({ claimResults: [false] });
-  await device.handleNewToolCall(payloadFor('call-c'));
-  assert(executed.length === 0, `expected no execution, got ${executed.length}`);
-});
-
-await test('a delivery the doorbell already claimed executes once without claiming again', async () => {
+await test('an unconfirmed delivery cannot execute or block a later confirmed claim', async () => {
   const { device, executed } = makeDevice();
-  let dbClaims = 0;
-  device.remoteChannel.markCallExecuting = async () => { dbClaims++; return true; };
-  await device.handleNewToolCall({ ...payloadFor('call-e'), claimed: true });
-  assert(executed.length === 1, `expected 1 execution, got ${executed.length}`);
-  assert(dbClaims === 0, `expected no DB claim, got ${dbClaims}`);
+  const writes = [];
+  device.remoteChannel.updateCallResult = async (...args) => { writes.push(args); };
+  for (const claimed of [undefined, false, 'true']) {
+    await device.handleNewToolCall({ ...payloadFor('call-b'), claimed });
+  }
+  assert(executed.length === 0 && writes.length === 0, 'unclaimed rows cannot run or write results');
+  await device.handleNewToolCall(payloadFor('call-b'));
+  assert(executed.length === 1 && writes.length === 1, 'a later confirmed claim can still run');
 });
 
 await test('calls for another device are ignored and do not poison the dedupe set', async () => {
@@ -295,6 +270,8 @@ await test('the seen-call-id set stays bounded', async () => {
 
 // --- 2. Doorbell routing ----------------------------------------------------
 
+const pendingCall = () => ({ id: 'x', status: 'pending', metadata: { execute_via_mqtt: false } });
+
 await test('doorbell for another device is ignored without fetching', async () => {
   const { rc, client } = makeRemoteChannel();
   await rc.onDoorbell({ call_id: 'x', device_id: OTHER_DEVICE });
@@ -302,7 +279,7 @@ await test('doorbell for another device is ignored without fetching', async () =
 });
 
 await test('doorbell delivers a pending row through the shared handler', async () => {
-  const row = { id: 'x', status: 'pending', tool_name: 'start_process' };
+  const row = { ...pendingCall(), tool_name: 'start_process' };
   const { rc, client } = makeRemoteChannel({ row });
   const delivered = [];
   rc.onToolCall = (p) => delivered.push(p);
@@ -314,17 +291,18 @@ await test('doorbell delivers a pending row through the shared handler', async (
 });
 
 await test('the doorbell claim filters by id, device and pending status, and asks for the row', async () => {
-  const { rc, client } = makeRemoteChannel({ row: { id: 'x', status: 'pending' } });
+  const { rc, client } = makeRemoteChannel({ row: pendingCall() });
   await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
   const claim = client.lastClaim();
   assert(claim.filters.id === 'x', `claim must filter on the call id: ${JSON.stringify(claim)}`);
   assert(claim.filters.device_id === DEVICE_ID, `claim must filter on this device: ${JSON.stringify(claim)}`);
   assert(claim.filters.status === 'pending', `claim must stay conditional on pending: ${JSON.stringify(claim)}`);
+  assert(claim.filters['metadata->>execute_via_mqtt'] === 'false', 'Broadcast requires the stored route to be false');
   assert(claim.select === '*', 'claim must select the row, or PostgREST returns no representation');
 });
 
 await test('a claim that does not match this device delivers nothing', async () => {
-  const { rc, client } = makeRemoteChannel({ row: { id: 'x', status: 'pending' }, claimDeviceId: OTHER_DEVICE });
+  const { rc, client } = makeRemoteChannel({ row: pendingCall(), claimDeviceId: OTHER_DEVICE });
   const delivered = [];
   rc.onToolCall = (p) => delivered.push(p);
   await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
@@ -333,7 +311,7 @@ await test('a claim that does not match this device delivers nothing', async () 
 });
 
 await test('doorbell for an already-claimed row does not re-deliver', async () => {
-  const { rc, client } = makeRemoteChannel({ row: { id: 'x', status: 'executing' } });
+  const { rc, client } = makeRemoteChannel({ row: { ...pendingCall(), status: 'executing' } });
   const delivered = [];
   rc.onToolCall = (p) => delivered.push(p);
   await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
@@ -342,7 +320,7 @@ await test('doorbell for an already-claimed row does not re-deliver', async () =
 });
 
 await test('doorbell claim retries a transient failure', async () => {
-  const { rc, client } = makeRemoteChannel({ row: { id: 'x', status: 'pending' }, failClaims: 2 });
+  const { rc, client } = makeRemoteChannel({ row: pendingCall(), failClaims: 2 });
   const delivered = [];
   rc.onToolCall = (p) => delivered.push(p);
   rc.sleep = () => Promise.resolve();
@@ -352,43 +330,46 @@ await test('doorbell claim retries a transient failure', async () => {
   assert(delivered[0].claimed === true, 'the successful retry claimed it');
 });
 
-await test('a claim that reads back executing is never delivered — the claimant is unknowable', async () => {
-  const { rc, client } = makeRemoteChannel({ row: { id: 'x', status: 'pending' }, failClaims: 1, lostClaims: 1 });
+await test('a committed claim with a lost response never dispatches on an empty retry', async () => {
+  const row = pendingCall();
+  const { rc, client } = makeRemoteChannel({ row, failClaims: 1, lostClaims: 1 });
   const delivered = [];
   rc.onToolCall = (p) => delivered.push(p);
-  rc.sleep = () => Promise.resolve();
+  rc.sleep = async () => {};
   await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
-  assert(client.attempts() === 1, `expected one read-back, got ${client.attempts()}`);
-  // Our own committed claim and another process's claim both read 'executing',
-  // so delivering on that guess runs a side-effecting tool twice.
-  assert(delivered.length === 0, `an executing row must not be delivered, got ${delivered.length}`);
+  assert(client.claims() === 2 && client.attempts() === 0, 'stop at the empty retry without reading the row back');
+  assert(row.status === 'executing', 'the failed first response hid a committed update');
+  assert(delivered.length === 0, 'the device cannot tell which process owns this claim');
 });
 
-await test('every claim failing falls back to an unclaimed delivery', async () => {
-  const { rc, client } = makeRemoteChannel({
-    row: { id: 'x', status: 'pending', timeout_at: new Date(Date.now() + 60_000).toISOString() },
-    failClaims: 3,
-  });
-  const delivered = [];
-  rc.onToolCall = (p) => delivered.push(p);
-  rc.sleep = () => Promise.resolve();
-  await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
-  assert(client.claims() === 3 && client.attempts() === 1, 'three claims, then one fetch');
-  assert(delivered.length === 1, 'the fetched pending row must be delivered');
-  assert(delivered[0].claimed !== true, 'device.ts must still claim it');
-});
-
-await test('fallback readback delivers pending rows regardless of transport metadata', async () => {
-  for (const transport of [undefined, 'broadcast_v1', 'mqtt_v1']) {
-    const { rc, client } = makeRemoteChannel({ row: { id: 'x', status: 'pending', metadata: { transport } }, failClaims: 3 });
-    rc.mqttReady = true;
+await test('the final claim retry requires the same route and a returned row', async () => {
+  for (const mqtt of [false, true]) {
+    const row = pendingCall();
+    row.metadata.execute_via_mqtt = mqtt;
+    const { rc, client } = makeRemoteChannel({ row, failClaims: 3 });
     rc.sleep = async () => {};
     const delivered = [];
     rc.onToolCall = payload => delivered.push(payload);
     await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
-    assert(client.claims() === 3 && client.attempts() === 1, 'exercise all claim retries and the fallback read');
-    assert(delivered.length === 1, 'fallback must deliver the pending row regardless of transport metadata');
+    assert(client.claims() === 4 && client.attempts() === 0, 'four conditional updates without a separate read');
+    assert(client.lastClaim().filters['metadata->>execute_via_mqtt'] === 'false', 'retry must keep the Broadcast filter');
+    if (mqtt) {
+      assert(delivered.length === 0 && row.status === 'pending', 'retry cannot take an MQTT call');
+    } else {
+      assert(delivered.length === 1 && delivered[0].claimed === true, 'deliver the confirmed claim once');
+    }
   }
+});
+
+await test('persistent errors cannot dispatch an unclaimed call', async () => {
+  const row = pendingCall();
+  const { rc, client } = makeRemoteChannel({ row, failClaims: Infinity });
+  const delivered = [];
+  rc.onToolCall = payload => delivered.push(payload);
+  rc.sleep = async () => {};
+  await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
+  assert(client.claims() === 4 && client.attempts() === 0, 'stop when the claim retries are exhausted');
+  assert(delivered.length === 0 && row.status === 'pending', 'an unconfirmed call must stay pending');
 });
 
 await test('doorbell with a missing row is a no-op', async () => {
@@ -400,11 +381,11 @@ await test('doorbell with a missing row is a no-op', async () => {
 });
 
 // --- 2b. Handler rejections are observed -------------------------------------
-// handleNewToolCall is async and its promise is discarded at both call sites, so
+// handleNewToolCall is async and dispatch does not await its promise, so
 // a rejection would be unhandled and terminate the device process.
 
 await test('a rejecting tool-call handler does not produce an unhandled rejection', async () => {
-  const { rc } = makeRemoteChannel({ row: { id: 'x', status: 'pending' } });
+  const { rc } = makeRemoteChannel({ row: pendingCall() });
   rc.onToolCall = async () => { throw new Error('handler blew up'); };
 
   const unhandled = [];
@@ -420,7 +401,7 @@ await test('a rejecting tool-call handler does not produce an unhandled rejectio
 });
 
 await test('a synchronously throwing handler is contained too', async () => {
-  const { rc } = makeRemoteChannel({ row: { id: 'x', status: 'pending' } });
+  const { rc } = makeRemoteChannel({ row: pendingCall() });
   rc.onToolCall = () => { throw new Error('sync throw'); };
   await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID }); // must not reject
 });
