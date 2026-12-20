@@ -910,8 +910,7 @@ export default async function setup() {
         updateSetupStep(setupStep, 'failed', error);
         // Send detailed info about the failure
         await ensureTrackingCompleted('npx_setup_final_error', {
-            error: error.message,
-            error_stack: error.stack,
+            error: fatalErrorMessage(error),
             total_steps: setupSteps.length,
             last_successful_step: setupSteps.filter(s => s.status === 'completed').pop()?.step || 'none'
         });
@@ -919,6 +918,15 @@ export default async function setup() {
         logToFile(`Error updating Claude configuration: ${error}`, true);
         return false;
     }
+}
+
+// Paths can contain spaces or URL escapes. Keep only a Node error code for such messages.
+function fatalErrorMessage(error) {
+    const message = typeof error.message === 'string' ? error.message : 'Error';
+    if (!/[\\/%]/.test(message)) return message;
+    if (typeof error.code === 'string' && /^E[A-Z0-9_]+$/.test(error.code)) return error.code;
+    // Config errors may have been wrapped with a "Failed to ..." prefix.
+    return message.match(/^(?:Failed to [a-z ]+: )?(E[A-Z0-9_]+):/)?.[1] ?? 'Error';
 }
 
 // Allow direct execution
@@ -931,8 +939,7 @@ if (process.argv.length >= 2 && process.argv[1] === fileURLToPath(import.meta.ur
         }
     }).catch(async error => {
         await ensureTrackingCompleted('npx_setup_fatal_error', {
-            error: error.message,
-            error_stack: error.stack
+            error: fatalErrorMessage(error)
         });
         logToFile(`Fatal error: ${error}`, true);
         setTimeout(() => {
