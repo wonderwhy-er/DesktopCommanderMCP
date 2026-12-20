@@ -4,14 +4,16 @@ import { connect, type IClientOptions, type MqttClient } from "mqtt";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CONNECT_TIMEOUT_MS = 10_000;
 
-/** Identify a call for MQTT observation. */
-export interface MqttDoorbell {
+export type MqttDoorbell = {
 	call_id: string;
 	user_id: string;
 	device_id: string;
-	// Accepted from existing backend publishers; never controls execution or telemetry.
-	IS_MQTT_EXECUTION_ENABLED?: boolean;
-}
+	execute_via_mqtt: boolean;
+};
+
+const MQTT_DOORBELL_FIELDS = new Set([
+	"call_id", "user_id", "device_id", "execute_via_mqtt",
+]);
 
 export interface MqttConfig {
 	url: string;
@@ -201,26 +203,13 @@ export class MqttTransport {
 					invalid();
 					return;
 				}
-				const keys =
-					payload && typeof payload === "object" ? Object.keys(payload) : [];
-				const hasExecutionFlag = keys.includes("IS_MQTT_EXECUTION_ENABLED");
-				const baseKeyCount = 3 + Number(hasExecutionFlag);
 				if (
-					keys.length !== baseKeyCount ||
-					(hasExecutionFlag && typeof payload.IS_MQTT_EXECUTION_ENABLED !== "boolean") ||
-					keys.some(
-						(key) =>
-							![
-								"call_id",
-								"user_id",
-								"device_id",
-								...(hasExecutionFlag ? ["IS_MQTT_EXECUTION_ENABLED"] : []),
-							].includes(key),
-					) ||
 					typeof payload?.call_id !== "string" ||
 					!ID.test(payload.call_id) ||
 					payload.user_id !== this.userId ||
-					payload.device_id !== this.deviceId
+					payload.device_id !== this.deviceId ||
+					typeof payload.execute_via_mqtt !== "boolean" ||
+					Object.keys(payload).some(key => !MQTT_DOORBELL_FIELDS.has(key))
 				) {
 					invalid();
 					return;

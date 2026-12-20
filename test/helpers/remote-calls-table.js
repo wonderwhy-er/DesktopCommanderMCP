@@ -41,7 +41,10 @@ export function makeCallsTable(rows) {
                     }
                     claimRequests.push(filters.id);
                     const row = rows.find(candidate =>
-                        candidate.id === filters.id && candidate.status === filters.status);
+                        candidate.id === filters.id && candidate.device_id === filters.device_id &&
+                        candidate.status === filters.status &&
+                        (!('metadata->>execute_via_mqtt' in filters) ||
+                            String(candidate.metadata?.execute_via_mqtt) === filters['metadata->>execute_via_mqtt']));
                     if (!row) return { data: [], error: null };
                     Object.assign(row, update);
                     return { data: [{ ...row }], error: null };

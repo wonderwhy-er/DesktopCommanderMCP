@@ -34,7 +34,7 @@ assert.equal('monotonic_ms' in receipt, false);
 assert.match(receipt.observation_id, /^[0-9a-f-]{36}$/);
 assert.match(receipt.source_process_id, /^[0-9a-f-]{36}$/);
 assert.equal('tool_name' in receipt, false);
-assert.equal('IS_MQTT_EXECUTION_ENABLED' in receipt, false);
+assert.equal('execute_via_mqtt' in receipt, false);
 assert.notEqual(received('call-1').observation_id, receipt.observation_id);
 assert.equal(received('call-1', { call_id: 'other-call', device_id: 'device-1' }), null);
 assert.equal(received('bad id'), null);
@@ -103,10 +103,11 @@ try {
     const channel = new RemoteChannel();
     channel.deviceId = 'device-1';
     channel._user = { id: 'user-1' };
-    await channel.onBroadcastDoorbell({ call_id: 'wrong-device', device_id: 'other-device' });
-    await channel.onBroadcastDoorbell({ call_id: 'wrong-user', device_id: 'device-1', user_id: 'other-user' });
-    await channel.onBroadcastDoorbell({ device_id: 'device-1' });
-    await channel.onBroadcastDoorbell({ call_id: 'call-wire', device_id: 'device-1', IS_MQTT_EXECUTION_ENABLED: false });
+    const broadcast = { device_id: 'device-1', tool_name: 'read_file' };
+    await channel.onBroadcastDoorbell({ ...broadcast, call_id: 'wrong-device', device_id: 'other-device' });
+    await channel.onBroadcastDoorbell({ ...broadcast, call_id: 'wrong-user', user_id: 'other-user' });
+    await channel.onBroadcastDoorbell(broadcast);
+    await channel.onBroadcastDoorbell({ ...broadcast, call_id: 'call-wire' });
     void capture('ordinary_event', { custom_field: 'kept' });
     await waitUntil(() => sent.some(body => body.events[0].params.call_id === 'call-wire') &&
         sent.some(body => body.events[0].name === 'ordinary_event'), 3000, 'Broadcast receipt and ordinary event');
@@ -116,7 +117,7 @@ try {
     const [transportBody] = transportBodies;
     assert.equal(transportBody.events[0].name, 'received_from_backend');
     assert.equal(transportBody.events[0].params.operation, 'broadcast_command');
-    assert.equal(transportBody.events[0].params.outcome, 'selected');
+    assert.equal(transportBody.events[0].params.outcome, 'observed');
     assert.equal(transportBody.user_id, 'user-1');
     assert.equal(transportBody.events[0].params.notification_id, 'call-wire:broadcast:1');
     assert.equal(transportBody.events[0].params.device_id, 'device-1');
@@ -127,7 +128,7 @@ try {
     assert.equal(transportBody.events[0].params.stage, transportBody.events[0].name);
     assert.ok(!Number.isNaN(Date.parse(transportBody.events[0].params.timestamp_utc)));
     assert.equal(transportBody.events[0].params.monotonic_ms, undefined);
-    assert.equal('IS_MQTT_EXECUTION_ENABLED' in transportBody.events[0].params, false);
+    assert.equal('execute_via_mqtt' in transportBody.events[0].params, false);
 
     const ordinaryBody = sent.find(body => body.events[0].name === 'ordinary_event');
     assert.equal('telemetry_type' in ordinaryBody, false);
@@ -173,14 +174,14 @@ try {
         if (id === 'unconfirmed') return { error: null, count: null };
         return { error: null, count: 1 };
     } }) }) };
-    rolloutManager.update({ MQTT_V2_TRANSPORT_ENABLED: false });
+    rolloutManager.update({ DEVICE_MQTT_V2_TRANSPORT_ENABLED: false });
     const device = new MCPDevice();
     device.deviceId = channel.deviceId;
     device.remoteChannel = channel;
     await device.handleNewToolCall({
         claimed: true,
         new: { id: 'broadcast', device_id: channel.deviceId, tool_name: 'ping', tool_args: {},
-            metadata: { transport: 'broadcast_v1', origin_instance: 'backend' } },
+            metadata: { transport: 'broadcast_v1', execute_via_mqtt: false, origin_instance: 'backend' } },
     });
     await channel.updateCallResult('tool-error', 'completed', { isError: true });
     await channel.updateCallResult('failed-result', 'failed', null, 'private error text');

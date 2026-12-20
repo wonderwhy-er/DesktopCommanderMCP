@@ -1,16 +1,47 @@
 # MQTT command delivery
 
-`MQTT_V2_TRANSPORT_ENABLED` enables MQTT on the device. When MQTT is ready, the
-device advertises `transport_mqtt_v1`. With `MQTT_V2_ON_DEVICE_EXECUTION_ENABLED`
-also enabled, MQTT handles commands. Otherwise Broadcast handles them.
-Both V2 flags default to off. The device ignores the previous rollout keys.
-`received_from_backend` records `mqtt_command` or `broadcast_command` as the
-operation and `selected` or `observed` as the outcome.
+`DEVICE_MQTT_V2_TRANSPORT_ENABLED` controls the MQTT receiver. It defaults to off.
+Once subscribed, the device advertises `transport_mqtt_v1: true`.
 
-When the execution route and local executor are ready, the device checks for pending
-calls. It emits `call_recovery_started` for each call it tries to recover. This check
-runs on readiness, without continuous polling. A confirmed `call_claimed` identifies
-the winning route as `mqtt`, `broadcast` or `recovery`. Join the events by `call_id`.
+`BACKEND_MQTT_V2_TRANSPORT_ENABLED` allows the backend to publish to enabled,
+subscribed devices. The backend evaluates `MQTT_V2_ON_DEVICE_EXECUTION_ENABLED`
+once per command and stores the decision in `metadata.execute_via_mqtt`. A
+disconnected publisher or a missing device subscription selects Broadcast.
+Neither backend flag starts or stops the receiver.
+
+Deploy the backend to every instance before updating devices. Live claims
+require the new field in the stored row. Release the receiver to 10% first.
+Then enable publication at 100%, check delivery, and enable execution at 100%.
+Expand by changing only the device percentage. For rollback, turn execution
+off first and let outstanding calls finish before stopping either transport.
+
+The PostgreSQL trigger sends `new_call` on the private Broadcast topic
+`user:<user_id>` with `call_id`, `device_id` and `tool_name`. MQTT uses
+`dc/mqtt/v1/users/<user_id>/devices/<device_id>/new_call` with `call_id`,
+`device_id`, `user_id` and a required boolean `execute_via_mqtt`. The receiver
+rejects additional MQTT fields.
+
+| Stored decision | MQTT packet | Live execution |
+|---|---|---|
+| `false` | None or `false` | Broadcast. MQTT only records receipt. |
+| `true` | `true` | MQTT. Broadcast cannot claim even when it arrives first. |
+
+Each live claim checks the route, call ID, device ID, pending status and
+deadline in one database update. Only a returned row authorizes execution.
+An unconfirmed write can cause a timeout. After a successful claim, the
+device applies `metadata.rollouts`, so the first Broadcast call after device
+rollback can stop the receiver even if its cached flags are stale.
+
+`received_from_backend` records Broadcast as `observed`. MQTT records
+`selected` for an execution attempt and `observed` for a receipt only.
+
+When Broadcast joins or MQTT subscribes, the device checks the database for
+its unexpired pending calls. Recovery requires an active session and a ready
+local executor. It ignores cached flags and the original notification route.
+The device emits `call_recovery_started` for each call it tries to recover.
+
+A confirmed `call_claimed` identifies the winning route as `mqtt`, `broadcast` or
+`recovery`. Join the events by `call_id`.
 The device emits `tool_call_completed` with `success`, `tool_error`, `timeout` or
 `exception` before writing the result.
 
@@ -18,13 +49,8 @@ The device emits no transport event for database writes. Older devices can
 still report `publish_from_device` for Broadcast. A device completion alone
 does not confirm that the result was saved.
 
-This receiver accepts the three required identifiers plus the optional legacy
-`IS_MQTT_EXECUTION_ENABLED` boolean for compatibility with existing backend publishers.
-That field is ignored by command handling and omitted from telemetry.
-It rejects packets containing `expires_at`, `notification_id`, `attempt_number`, or any other extra field.
-Broadcast retains its database-time conditional claim, ambiguous-claim readback and
-recovery, with duplicate suppression. Every valid MQTT receipt is observed, including retries, with
-`transport`, `call_id`, a unique observation ID and a UTC timestamp.
+Every valid MQTT receipt, including a retry, has a unique observation ID
+and UTC timestamp.
 Device telemetry omits MQTT notification/attempt IDs and monotonic timestamps.
 Telemetry uses the existing sender, privacy controls and opt-outs. Cross-process clocks
 cannot establish exact one-way latency.
@@ -57,7 +83,7 @@ A failed replacement enrollment keeps the new key for the next restart. An inter
 reset is resumed before enrollment on the next startup. Valid matching credentials are reused.
 Unreadable identity or certificate caches still require inspection. Session, lock and
 filesystem errors stop enrollment. Only one process may enroll a profile at a time.
-With `MQTT_V2_TRANSPORT_ENABLED` on, the device attempts to connect immediately.
+With `DEVICE_MQTT_V2_TRANSPORT_ENABLED` on, the device attempts to connect immediately.
 If startup fails or an established connection drops, the device waits 10 seconds
 before each of the first 10 retries. If the tenth retry fails, it waits five
 minutes before each further retry. Each wait starts when the previous attempt
@@ -71,7 +97,7 @@ Broker and certificate verification remain mandatory. MQTT shadow failure does n
 Supabase Presence remains part of device availability. MQTT readiness controls this
 capability, without blocking Broadcast startup or reachability.
 
-Run `node test/run-all-tests.js test-mqtt-config.js test-mqtt-shadow.js test-mqtt-doorbell.js mqtt-enrollment.test.js`
+Run `node test/run-all-tests.js test-mqtt-config.js test-mqtt-shadow.js test-mqtt-doorbell.js test-mqtt-execution.js test-mqtt-rollouts.js mqtt-enrollment.test.js`
 to build and check mutual TLS, shadow isolation, automatic nonblocking startup,
 result persistence without MQTT publication, receipt telemetry and enrollment. These local fixtures do not prove
 live AWS policy or fleet behavior.
