@@ -45,13 +45,6 @@ pushes the current branch and the tag together. [Release](https://github.com/won
 runs `npm test` on the tagged commit before building the MCPB and publishing.
 If tests fail, the commit and tag stay on GitHub. Retrying by tag runs the tests again.
 
-After the GitHub release, CI runs `mcp-publisher wait-for-npm` if this attempt
-published a new npm version and MCP Registry publishing is enabled. It checks
-the package and version in `server.json` immediately and retries every 15 seconds
-on a 404 for up to 9 minutes 6 seconds. A match lets MCP publishing start.
-The registry can see the version later, so `mcp-publisher publish` keeps its
-own retries. Leave the `release-after-npm` environment timer off.
-
 `--yes` skips the prompt. `--skip-tests` and partial releases run in CI
 on the GitHub copy of the current branch. Push the branch and its updated
 workflow first. CI still builds and verifies the MCPB when tests are skipped.
@@ -128,6 +121,18 @@ draft and install it in Claude Desktop, then clean up:
 gh release delete test-vX.Y.Z --yes
 git push origin :refs/tags/test-vX.Y.Z && git tag -d test-vX.Y.Z
 ```
+
+## Stable release timing
+
+After the npm job, GitHub waits seven minutes before assigning the next runner.
+This requires the environment timer in [one-time setup](#one-time-setup-repository-admin).
+It applies whenever the `publish` job runs, including retries and rehearsals.
+The npm and publish jobs each have a ten-minute runner limit.
+
+After the GitHub release, CI tries to publish to the MCP Registry immediately.
+It retries failed publishes every 15 seconds for up to five minutes. If the
+registry never confirms publication, the job fails and Slack reports the error.
+A successful publish still needs to pass registry verification.
 
 ## When a release fails mid-way
 
@@ -242,6 +247,7 @@ channel. Keep its URL out of source files, workflow inputs and logs.
 
 | What | Where | Why |
 |---|---|---|
+| Seven-minute pause | Settings → Environments → `release-after-npm` | Set **Wait timer** to **7 minutes**. Without this setting, GitHub starts the publish job immediately. |
 | Slack notifications | Settings → Secrets and variables → Actions → `SLACK_WEBHOOK_URL` | Store the incoming webhook for the release channel as a repository secret. Publishing also works without it. |
 | npm trusted publishers | npmjs.com → `@wonderwhy-er/desktop-commander` → Settings → Trusted publishing | Keep `release.yml` for stable releases. Add `release-alpha.yml` as a [second trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions in `wonderwhy-er/DesktopCommanderMCP`. Leave the environment empty and allow `npm publish`. |
 | MCP Registry auth | nothing to set up | CI uses `mcp-publisher login github-oidc`; the registry grants `io.github.wonderwhy-er/*` to workflows running in this repo automatically. |

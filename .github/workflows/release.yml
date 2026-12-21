@@ -11,9 +11,9 @@
 #      setup needed at all. (The tag is pushed with GITHUB_TOKEN, which never
 #      triggers a second run — this run carries on with the release.)
 #
-# Publishing = build MCPB → npm publish → GitHub release + .mcpb asset
-# (Anthropic's directory scanner ingests it from there) → check npm availability
-# → MCP Registry publish (OIDC, no secrets).
+# Publishing = build MCPB → npm publish → wait → GitHub release + .mcpb asset
+# (Anthropic's directory scanner ingests it from there) → MCP Registry publish
+# (OIDC, no secrets).
 #
 # Three release jobs in order:
 #
@@ -21,8 +21,8 @@
 #              writes to origin. Everything before that push happens in the
 #              runner's own clone, so a failure here leaves origin untouched.
 #   publish_npm — publish to npm using the version files from prepare.
-#   publish     — release the MCPB on GitHub, then check that npm serves the
-#                 new version before publishing to the MCP Registry.
+#   publish     — allow time for the npm version to become visible, then use
+#                 prepare's artifact for the GitHub release and MCP Registry.
 # Separate jobs notify Slack of a new, complete release or a failed attempt.
 #
 # ORDERING RULE: in cut mode the bump commit and tag are created in the
@@ -389,6 +389,7 @@ jobs:
 
   # npm trusted publishing is configured for a job without an environment.
   publish_npm:
+    timeout-minutes: 10  # Limit the npm runner to the requested 10 minutes.
     needs: prepare
     if: ${{ !inputs.skip_npm }}
     runs-on: ubuntu-latest
@@ -466,7 +467,8 @@ jobs:
         (!inputs.skip_github_release || !inputs.skip_registry)
       }}
     runs-on: ubuntu-latest
-    # Keep the environment timer off. mcp-publisher checks npm below.
+    timeout-minutes: 10  # Limit the publish runner to 10 minutes after the environment wait.
+    # Set a 7-minute wait timer in Settings → Environments. GitHub waits before assigning a runner.
     environment: release-after-npm
     outputs:
       github_attempt: ${{ steps.release.outputs.published_attempt }}
@@ -522,10 +524,6 @@ jobs:
           curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
           ./mcp-publisher --version
 
-      - name: Wait for the exact version on npm
-        if: ${{ !inputs.skip_registry && needs.publish_npm.outputs.published_attempt == github.run_attempt }}
-        run: ./mcp-publisher wait-for-npm --timeout 9m6s server.json  # Cap the wait at 7 min (5b14ca7e) × 1.30.
-
       - name: Publish to MCP Registry
         id: registry
         if: ${{ !inputs.skip_registry }}
@@ -549,7 +547,16 @@ jobs:
           fi
           ./mcp-publisher validate server.json
           ./mcp-publisher login github-oidc
-          ./mcp-publisher publish
+          # A lost response can leave the version published. Accept only an identical version on retry.
+          if ! timeout 5m bash -c '  # The release policy allows five minutes for all MCP attempts.
+            # mcp-publisher publish --help: 0 disables its backoff so this loop controls the interval.
+            until ./mcp-publisher publish --retry-timeout 0 --skip-existing; do
+              sleep 15  # Retry failed MCP publishes every 15 seconds per the release policy.
+            done
+          '; then
+            echo "::error::MCP Registry did not confirm publication of $VERSION within five minutes."
+            exit 1
+          fi
           echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Verify registry publish
