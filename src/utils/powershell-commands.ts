@@ -392,11 +392,12 @@ export class PowerShellHelper {
     child.on('exit', (code, signal) => this.ended(child, `PowerShell ended before it answered (${signal ?? `exit code ${code}`})`));
     // The helper never keeps Desktop Commander running; a waiting read's timer does until it's answered, and
     // lateStartTimer until the helper first answers or is stopped
-    child.unref();
-    // The pipes are sockets: unref() keeps them from holding Desktop Commander open
-    (child.stdin as Socket).unref();
-    (child.stdout as Socket).unref();
-    (child.stderr as Socket).unref();
+    child.unref?.();
+    // The pipes are sockets: unref() keeps them from holding Desktop Commander open. Optional calls: under Bun a
+    // pipe can lack unref() (stdin on Windows), and calling it would fail every start
+    (child.stdin as Socket | null)?.unref?.();
+    (child.stdout as Socket | null)?.unref?.();
+    (child.stderr as Socket | null)?.unref?.();
     return child;
   }
 
