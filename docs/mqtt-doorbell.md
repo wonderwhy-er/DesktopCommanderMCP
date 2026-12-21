@@ -9,8 +9,8 @@ once per command and stores the decision in `metadata.execute_via_mqtt`. A
 disconnected publisher or a missing device subscription selects Broadcast.
 Neither backend flag starts or stops the receiver.
 
-Deploy the backend to every instance before updating devices. Live claims
-require the new field in the stored row. Release the receiver to 10% first.
+Keep MQTT disabled until both builds are deployed. Calls from older backends
+without a stored route default to Broadcast. Release the receiver to 10% first.
 Then enable publication at 100%, check delivery, and enable execution at 100%.
 Expand by changing only the device percentage. For rollback, turn execution
 off first and let outstanding calls finish before stopping either transport.
@@ -23,6 +23,7 @@ rejects additional MQTT fields.
 
 | Stored decision | MQTT packet | Live execution |
 |---|---|---|
+| Missing or `null` | Any or none | Only Broadcast can claim the call. |
 | `false` | None or `false` | Broadcast. MQTT only records receipt. |
 | `true` | `true` | MQTT. Broadcast cannot claim even when it arrives first. |
 

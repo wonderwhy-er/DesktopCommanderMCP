@@ -11,6 +11,7 @@
 import assert from 'node:assert';
 import { RemoteChannel } from '../dist/remote-device/remote-channel.js';
 import { runIfMain } from './helpers/run-if-main.js';
+import { matchesClaimRoute } from './helpers/remote-calls-table.js';
 
 process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
 
@@ -21,9 +22,10 @@ function makeClient(rows) {
   const calls = [];
 
   function matches(row, filters, gtFilters) {
+    if (!matchesClaimRoute(row, filters)) return false;
     for (const [key, value] of Object.entries(filters)) {
-      const actual = key === 'metadata->>execute_via_mqtt' ? String(row.metadata?.execute_via_mqtt) : row[key];
-      if (actual !== value) return false;
+      if (key === 'or' || key === 'metadata->>execute_via_mqtt') continue;
+      if (row[key] !== value) return false;
     }
     for (const [key, value] of Object.entries(gtFilters)) {
       // Simulate PostgreSQL's special timestamptz literal 'now', using the
@@ -86,6 +88,10 @@ function makeClient(rows) {
       },
       eq(key, value) {
         filters[key] = value;
+        return builder;
+      },
+      or(expression) {
+        filters.or = expression;
         return builder;
       },
       gt(key, value) {
@@ -182,7 +188,7 @@ async function runTests() {
   }
 
   {
-    const rows = [baseRow('expires-before-claim', { timeout_at: iso(-1) })];
+    const rows = [baseRow('expires-before-claim', { metadata: {}, timeout_at: iso(-1) })];
     const { rc, delivered } = makeRemoteChannel(rows);
 
     await rc.onDoorbell({ call_id: 'expires-before-claim', device_id: DEVICE_ID });

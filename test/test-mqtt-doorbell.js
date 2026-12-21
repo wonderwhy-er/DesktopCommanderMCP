@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import aedes from 'aedes';
 import { connectAsync } from 'mqtt';
 import forge from 'node-forge';
+import { BROADCAST_ROUTE, matchesClaimRoute } from './helpers/remote-calls-table.js';
 
 for (const key of Object.keys(process.env)) if (key.startsWith('MQTT_')) delete process.env[key];
 process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
@@ -114,6 +115,7 @@ function fixture({ failClaims = 0 } = {}) {
                 update(value) { update = value; return query; },
                 select(columns) { selected = columns; return query; },
                 eq(key, value) { filters[key] = value; return query; },
+                or(expression) { filters.or = expression; return query; },
                 gt(key, value) { assert.equal(key, 'timeout_at'); assert.equal(value, 'now'); return query; },
                 order() { return query; },
                 limit(value) { assert.equal(value, 100); return query; },
@@ -137,8 +139,7 @@ function fixture({ failClaims = 0 } = {}) {
                                 failClaims--;
                                 return { data: null, error: { message: 'claim unavailable' } };
                             }
-                            const route = filters['metadata->>execute_via_mqtt'];
-                            if (route !== undefined && String(row?.metadata?.execute_via_mqtt) !== route) {
+                            if (!matchesClaimRoute(row, filters)) {
                                 return { data: [], error: null };
                             }
                             const claimed = row && row.status === 'pending' && row.device_id === 'device' && Date.parse(row.timeout_at) > Date.now();
@@ -236,7 +237,8 @@ try {
         const attempts = fallback.operations.filter(op => op.update?.status === 'executing');
         assert.equal(attempts.length, 4, 'one initial claim, two delayed retries and a final attempt');
         for (const { filters } of attempts) {
-            assert.equal(filters['metadata->>execute_via_mqtt'], source === 'recovery' ? undefined : String(source === 'mqtt'));
+            assert.equal(filters.or, source === 'broadcast' ? BROADCAST_ROUTE : undefined);
+            assert.equal(filters['metadata->>execute_via_mqtt'], source === 'mqtt' ? 'true' : undefined);
         }
         assert.deepEqual(fallback.executed, [{ id }]);
         assert.deepEqual(claims(id), [source], 'the last claim must retain the original route');
