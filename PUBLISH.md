@@ -127,7 +127,8 @@ git push origin :refs/tags/test-vX.Y.Z && git tag -d test-vX.Y.Z
 After the npm job, GitHub waits seven minutes before assigning the next runner.
 This requires the environment timer in [one-time setup](#one-time-setup-repository-admin).
 It applies whenever the `publish` job runs, including retries and rehearsals.
-The npm and publish jobs each have a ten-minute runner limit.
+The npm job uses GitHub's default timeout. The ten-minute limit applies only
+to the subsequent `publish` job.
 
 After the GitHub release, CI tries to publish to the MCP Registry immediately.
 It retries failed publishes every 15 seconds for up to five minutes. If the

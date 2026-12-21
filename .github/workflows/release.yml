@@ -389,7 +389,6 @@ jobs:
 
   # npm trusted publishing is configured for a job without an environment.
   publish_npm:
-    timeout-minutes: 10  # Limit the npm runner to the requested 10 minutes.
     needs: prepare
     if: ${{ !inputs.skip_npm }}
     runs-on: ubuntu-latest
