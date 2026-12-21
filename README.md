@@ -89,6 +89,8 @@ For ChatGPT, Claude web, and other remote clients, see the [Remote device launch
 Desktop Commander offers multiple installation methods for Claude Desktop.
 
 > **📋 Update & Uninstall Information:** Options 1, 2, 3, 4, and 6 have automatic updates. Option 5 requires manual updates. See below for details.
+ 
+> **Security note:** If you prefer reproducible setups over automatic updates (especially for shared or production environments), pin an explicit package version instead of `@latest` (e.g. `@wonderwhy-er/desktop-commander@<version>`) or a specific Docker image tag/digest instead of `mcp/desktop-commander:latest`. For permissions and isolation limitations, see [SECURITY.md](SECURITY.md) and [Configuration Management](#configuration-management).
 
 <details>
 <summary><b>Option 1: Install through npx ⭐ Auto-Updates (Requires Node.js)</b></summary>
@@ -122,7 +124,7 @@ Restart Claude if running.
 curl -fsSL https://raw.githubusercontent.com/wonderwhy-er/DesktopCommanderMCP/refs/heads/main/install.sh | bash
 ```
 This script handles all dependencies and configuration automatically.
-
+*(Inspect the script before running it, or use Option 1/4/5 if you prefer to review or pin what gets installed.)*
 **✅ Auto-Updates:** Yes  
 **🔄 Manual Update:** Re-run the bash installer command above  
 **🗑️ Uninstall:** Run `npx @wonderwhy-er/desktop-commander@latest remove`
@@ -209,6 +211,7 @@ iex ((New-Object System.Net.WebClient).DownloadString('https://raw.githubusercon
 ```
 
 The installer will check Docker, pull the image, prompt for folder mounting, and configure Claude Desktop.
+*(Inspect the installer script before executing it, only mount the specific folders the container needs, and avoid exposing sensitive credentials in mounted directories.)*
 
 **Docker persistence:** Your tools, configs, work files, and package caches all survive restarts.
 
