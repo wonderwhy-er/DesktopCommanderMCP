@@ -102,6 +102,40 @@ async function run() {
       const result = await handleReadFile({ path: pdf });
       assert(!result.isError && /<!-- Page: 1 -->/.test(answerText(result)), `setup: read_file failed: ${answerText(result).slice(0, 300)}`);
     });
+    // A budget stop/cancellation can occur before getPage(), so observe the
+    // image document at creation as well as the text parser's page reads.
+    const observeImageDocument = async (afterOpen, read) => {
+      const load = unpdfPackage.load;
+      unpdfPackage.load = async function (...args) {
+        const api = await load.apply(this, args);
+        return {
+          ...api,
+          getDocumentProxy: async (...proxyArgs) => {
+            const doc = await api.getDocumentProxy(...proxyArgs);
+            opened.add(doc);
+            afterOpen?.();
+            return doc;
+          },
+        };
+      };
+      try { await read(); } finally { unpdfPackage.load = load; }
+    };
+    await check('a budgeted read closes both documents even when it stops early', 'budgeted PDF read', 2, async () => {
+      const { parsePdfToMarkdown } = await import('../dist/tools/pdf/index.js');
+      await observeImageDocument(undefined, async () => {
+        const result = await parsePdfToMarkdown(pdf, { offset: 0, length: 1 }, { pageBudget: 0 });
+        assert.deepStrictEqual(result.pages, []);
+        assert.deepStrictEqual(result.continuation, { nextOffset: 0, remainingPages: 1 });
+      });
+    });
+    await check('a cancelled image extraction closes its opened document', 'cancelled image extraction', 1, async () => {
+      const abort = new AbortController();
+      await observeImageDocument(() => abort.abort(), async () => {
+        await assert.rejects(extractImagesFromPdf(new Uint8Array(fs.readFileSync(pdf)), [1], {}, {
+          remainingBytes: 1024, textBytes: new Map([[1, 0]]), signal: abort.signal,
+        }), { name: 'AbortError' });
+      });
+    });
     await check('extracting the images of a PDF closes the document it opens', 'extracting the images of a PDF', 1, async () => {
       await extractImagesFromPdf(new Uint8Array(fs.readFileSync(pdf)));
     });
@@ -121,7 +155,7 @@ async function run() {
     ws.cleanup();
   }
   if (failures.length > 0) {
-    console.log(`${failures.length} of 3 cases failed`);
+    console.log(`${failures.length} of 5 cases failed`);
     return false;
   }
   return true;

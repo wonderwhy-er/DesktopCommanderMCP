@@ -92,6 +92,10 @@ export interface ReadOptions {
     /** Read an SVG as an image (base64), as the file preview widget draws it; otherwise it is text */
     svgAsImage?: boolean;
 
+    /** Local PDF response budget and optional text-only mode. */
+    pdfPageBudget?: number;
+    pdfImages?: boolean;
+
     /** Optional AbortSignal to cancel an in-flight read (frees fd/thread on timeout). */
     signal?: AbortSignal;
 }
@@ -138,6 +142,8 @@ export interface FileMetadata {
     title?: string;
     totalPages?: number;
     pages?: PdfPageItem[];
+    pdfContinuation?: { nextOffset: number; remainingPages: number };
+    pdfImagesOmitted?: boolean;
 
     /** For DOCX files */
     isDocx?: boolean;

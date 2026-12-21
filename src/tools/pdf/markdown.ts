@@ -754,12 +754,12 @@ async function loadPdfToBuffer(source: string): Promise<Buffer | ArrayBuffer> {
 /**
  * Convert PDF to Markdown using @opendocsg/pdf2md
  */
-export async function parsePdfToMarkdown(source: string, pageNumbers: number[] | PageRange = []): Promise<PdfParseResult> {
+export async function parsePdfToMarkdown(source: string, pageNumbers: number[] | PageRange = [], policy: import('./response-budget.js').PdfReadPolicy = {}): Promise<PdfParseResult> {
     try {
         const data = await loadPdfToBuffer(source);
 
         // @ts-ignore: Type definition mismatch for ESM usage
-        return await pdf2md(new Uint8Array(data), pageNumbers);
+        return await pdf2md(new Uint8Array(data), pageNumbers, policy);
 
     } catch (error) {
         console.error("Error converting PDF to Markdown (v3):", error);
