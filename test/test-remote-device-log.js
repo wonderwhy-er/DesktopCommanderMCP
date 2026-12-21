@@ -145,6 +145,18 @@ async function runTests() {
             assert.match(text, /Z {2}Error executing tool start_search\n/);
         });
 
+        await test('payload-free current tool logs preserve the diagnostic identity', () => {
+            const dir = freshDir();
+            const log = new DeviceLog({ dir });
+            log.record(['🔧 Received tool call call-new: read_file']);
+            log.record(['[DEBUG] Calling MCP tool:', 'read_file']);
+            log.record(['✅ Tool call read_file completed']);
+            const text = readLog(dir);
+            assert.match(text, /Received tool call call-new: read_file\n/);
+            assert.match(text, /Calling MCP tool: read_file\n/);
+            assert.match(text, /Tool call read_file completed\n/);
+        });
+
         await test('an empty, spaced or colon tool name still drops the arguments, results and error details', () => {
             const dir = freshDir();
             const log = new DeviceLog({ dir });
