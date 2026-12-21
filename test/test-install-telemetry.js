@@ -118,6 +118,34 @@ async function failedPosts(run, script) {
   assert.ok(held.posts.some((post) => post.event === script.first || post.event.endsWith('_complete')), 'and goes on');
 }
 
+/** Fail inside each main try block and before it, where only the outer catch can report the error. */
+async function fatalErrors(run, script) {
+  const cases = script.prefix === 'npx_setup' ? [
+    ['check_config_file', 'npx_setup_final_error', "Failed to read config file: EACCES: open '/Users/test-mac/My Config.json'", undefined, 'EACCES'],
+    ['main_setup', 'npx_setup_fatal_error', 'open C:\\Users\\test-win\\private.json', 'EBUSY', 'EBUSY'],
+  ] : [
+    ['remove_mcp_config', 'uninstall_fatal_error', 'open \\\\server\\test-unc\\network.json', 'ENOENT', 'ENOENT'],
+    ['main_uninstall', 'uninstall_execution_error', 'file:///home/test-url/private%20file.js', undefined, 'Error'],
+    ['main_uninstall', 'uninstall_execution_error', 'Invalid configuration', undefined, 'Invalid configuration'],
+  ];
+  for (const [step, event, message, code, expected] of cases) {
+    const result = await run({
+      failStep: { step, message, code },
+      telemetry: { byEvent: { [event]: ['error', 'error', 'ok'] } },
+    });
+    assert.strictEqual(result.code, 1, event);
+    const posts = result.posts.filter((post) => post.event === event);
+    assert.ok(posts.length > 0, event);
+    for (const post of posts) {
+      const { params } = JSON.parse(post.body).events[0];
+      assert.strictEqual(Object.hasOwn(params, 'error_stack'), false, event);
+      assert.strictEqual(params.error, expected, event);
+      const outer = step === 'main_setup' || step === 'main_uninstall';
+      assert.strictEqual(params.last_successful_step, outer ? undefined : 'get_tracking_properties', event);
+    }
+  }
+}
+
 /** Checks otherwise-unhandled command errors are reported before the installer exits with failure. */
 async function uncaught(run, script) {
   const cases = [[{ uncaught: 'boom' }, 'uncaught_exception'], [{ unhandled: 'boom' }, 'unhandled_rejection']];
@@ -151,6 +179,7 @@ export default async function run() {
     await shells(runScript);
     await howStarted(runScript, script);
     await failedPosts(runScript, script);
+    await fatalErrors(runScript, script);
     await uncaught(runScript, script);
     await blockedLog(runScript);
     console.log(`✓ ${script.file}: the shell, how it was started, versions, refused posts, uncaught errors, its log`);

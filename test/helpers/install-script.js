@@ -33,10 +33,19 @@ export function isRoot() {
 
 // Before the script: another platform when asked, and timers scaled down
 const PRELOAD = [
-  'const { platform, timeScale } = JSON.parse(process.env.DC_STAND_INS);',
+  'const { platform, timeScale, failStep } = JSON.parse(process.env.DC_STAND_INS);',
   'if (platform) Object.defineProperty(process, "platform", { value: platform });',
   'const realSetTimeout = globalThis.setTimeout;',
   'globalThis.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, Math.ceil((ms ?? 0) / timeScale), ...rest);',
+  // Fail once as the script records a named step, before or inside its main try block.
+  'if (failStep) {',
+  '  const push = Array.prototype.push;',
+  '  Array.prototype.push = function (...items) {',
+  '    if (items[0]?.step !== failStep.step) return push.apply(this, items);',
+  '    Array.prototype.push = push;',
+  '    throw Object.assign(new Error(failStep.message), { code: failStep.code });',
+  '  };',
+  '}',
 ].join('\n');
 
 /**
@@ -48,7 +57,7 @@ const PRELOAD = [
  */
 export async function runInstallScript(script, {
   args = [], env = {}, platform, telemetry = {}, commands = { 'npm --version': { stdout: '10.9.0' } }, fs: fsPlan,
-  prepare, timeScale = 100, timeoutMs = 60000,
+  prepare, failStep, timeScale = 100, timeoutMs = 60000,
 } = {}) {
   const testEnv = createTestEnv();
   const logDir = createTempDir('dc-install-stand-ins-');
@@ -58,7 +67,7 @@ export async function runInstallScript(script, {
   const hadSetupLog = fs.existsSync(setupLog);
   try {
     await prepare?.(testEnv.home);
-    const standIns = JSON.stringify({ log, telemetry, commands, fs: fsPlan, platform, timeScale });
+    const standIns = JSON.stringify({ log, telemetry, commands, fs: fsPlan, platform, timeScale, failStep });
     const preload = `data:text/javascript,${encodeURIComponent(PRELOAD)}`;
     const argv = [...hookArgs(HOOKS_URL), '--import', preload, path.join(ROOT, script), ...args];
     const appData = path.join(testEnv.home, 'AppData', 'Roaming');
