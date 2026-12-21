@@ -466,7 +466,8 @@ jobs:
         (!inputs.skip_github_release || !inputs.skip_registry)
       }}
     runs-on: ubuntu-latest
-    # Set a 7-minute Wait timer for this environment under Settings → Environments.
+    timeout-minutes: 10  # Limit the publish runner to 10 minutes after the environment wait.
+    # Set a 7-minute wait timer in Settings → Environments. GitHub waits before assigning a runner.
     environment: release-after-npm
     outputs:
       github_attempt: ${{ steps.release.outputs.published_attempt }}
@@ -545,7 +546,16 @@ jobs:
           fi
           ./mcp-publisher validate server.json
           ./mcp-publisher login github-oidc
-          ./mcp-publisher publish
+          # A lost response can leave the version published. Accept only an identical version on retry.
+          if ! timeout 5m bash -c '  # The release policy allows five minutes for all MCP attempts.
+            # mcp-publisher publish --help: 0 disables its backoff so this loop controls the interval.
+            until ./mcp-publisher publish --retry-timeout 0 --skip-existing; do
+              sleep 15  # Retry failed MCP publishes every 15 seconds per the release policy.
+            done
+          '; then
+            echo "::error::MCP Registry did not confirm publication of $VERSION within five minutes."
+            exit 1
+          fi
           echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Verify registry publish
