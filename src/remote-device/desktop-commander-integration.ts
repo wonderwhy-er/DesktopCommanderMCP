@@ -324,27 +324,6 @@ export class DesktopCommanderIntegration {
         await this.mcpClient.listTools();
     }
 
-    async listClientTools() {
-        if (!this.mcpClient) return { tools: [] };
-
-        try {
-            // List tools from MCP server
-            const mcpTools = await this.mcpClient.listTools();
-
-            // Merge tools
-            return {
-                tools: mcpTools.tools || []
-            };
-        } catch (error) {
-            console.error('Error fetching capabilities:', error);
-            await captureRemote('desktop_integration_list_tools_failed', { error });
-            // Fallback to local tools
-            return {
-                tools: []
-            };
-        }
-    }
-
     async shutdown() {
         console.debug('[DEBUG] DesktopCommanderIntegration.shutdown() called');
         // Closing the transport fires onclose; flag this as intentional so it is
