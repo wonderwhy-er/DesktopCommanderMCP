@@ -466,7 +466,7 @@ jobs:
         (!inputs.skip_github_release || !inputs.skip_registry)
       }}
     runs-on: ubuntu-latest
-    # Set a 7-minute Wait timer for this environment under Settings → Environments.
+    # Keep the environment timer off. The workflow waits only for a new npm publish.
     environment: release-after-npm
     outputs:
       github_attempt: ${{ steps.release.outputs.published_attempt }}
@@ -477,6 +477,10 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
+      - name: Wait for npm to make the new version available
+        if: ${{ !inputs.skip_registry && needs.publish_npm.outputs.published_attempt == github.run_attempt }}
+        run: sleep 546  # Increase the wait documented in 5b14ca7e by 30% (7 min × 60 s/min × 1.30).
+
       - *checkout_release
       - *download_release_assets
       - *verify_release_assets
