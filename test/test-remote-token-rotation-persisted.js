@@ -124,7 +124,7 @@ async function makeDevice(configPath) {
     rc.stopHeartbeat = () => { };
     rc.unsubscribe = async () => { };
     rc.setOffline = async () => { };
-    device.desktop = { shutdown: async () => { }, listClientTools: async () => ({ tools: [] }) };
+    device.desktop = { shutdown: async () => { } };
 
     // Registers the TOKEN_REFRESHED listener, as start() does.
     await device.remoteChannel.setSession({ access_token: 'access-1', refresh_token: 'refresh-1' });

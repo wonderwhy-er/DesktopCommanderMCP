@@ -403,7 +403,7 @@ export class MCPDevice {
             let reachable = true;
             try {
                 await this.remoteChannel.registerDevice(
-                    await this.desktop.listClientTools(),
+                    {}, // RemoteChannel builds capabilities from device state. initialize() already checked tools/list.
                     this.deviceId,
                     deviceName,
                     (payload: any) => this.handleNewToolCall(payload)
