@@ -86,6 +86,7 @@ export interface FilePreviewStructuredContent {
   // payload (single source — the preview UI renders the <img> from this).
   content?: string;
   mimeType?: string;
+  imagePreview?: boolean;
 }
 
 export interface ServerResult {

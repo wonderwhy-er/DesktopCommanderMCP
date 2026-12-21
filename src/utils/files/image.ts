@@ -4,6 +4,7 @@
  */
 
 import fs from "fs/promises";
+import { readRemoteImage } from "./remote-image.js";
 import {
     FileHandler,
     ReadOptions,
@@ -44,7 +45,10 @@ export class ImageFileHandler implements FileHandler {
     }
 
     async read(path: string, options?: ReadOptions): Promise<FileResult> {
-        // Images are always read in full, ignoring offset and length
+        if (options?.remoteImageMode) {
+            return readRemoteImage(path, this.getMimeType(path), options.remoteImageMode, options.signal, options.imageRegion);
+        }
+        // Ordinary local reads preserve the complete image.
         const buffer = await fs.readFile(path, { signal: options?.signal });
         const content = buffer.toString('base64');
         const mimeType = this.getMimeType(path);
