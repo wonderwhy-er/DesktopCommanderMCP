@@ -45,10 +45,12 @@ pushes the current branch and the tag together. [Release](https://github.com/won
 runs `npm test` on the tagged commit before building the MCPB and publishing.
 If tests fail, the commit and tag stay on GitHub. Retrying by tag runs the tests again.
 
-When a run publishes a new npm version and MCP Registry publishing is enabled,
-CI waits 9 minutes 6 seconds before creating the GitHub release and publishing
-to the registry. Keep the `release-after-npm` environment timer off to avoid
-waiting twice.
+After the GitHub release, CI runs `mcp-publisher wait-for-npm` if this attempt
+published a new npm version and MCP Registry publishing is enabled. It checks
+the package and version in `server.json` immediately and retries every 15 seconds
+on a 404 for up to 9 minutes 6 seconds. A match lets MCP publishing start.
+The registry can see the version later, so `mcp-publisher publish` keeps its
+own retries. Leave the `release-after-npm` environment timer off.
 
 `--yes` skips the prompt. `--skip-tests` and partial releases run in CI
 on the GitHub copy of the current branch. Push the branch and its updated

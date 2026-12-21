@@ -11,9 +11,9 @@
 #      setup needed at all. (The tag is pushed with GITHUB_TOKEN, which never
 #      triggers a second run — this run carries on with the release.)
 #
-# Publishing = build MCPB → npm publish → wait → GitHub release + .mcpb asset
-# (Anthropic's directory scanner ingests it from there) → MCP Registry publish
-# (OIDC, no secrets).
+# Publishing = build MCPB → npm publish → GitHub release + .mcpb asset
+# (Anthropic's directory scanner ingests it from there) → check npm availability
+# → MCP Registry publish (OIDC, no secrets).
 #
 # Three release jobs in order:
 #
@@ -21,8 +21,8 @@
 #              writes to origin. Everything before that push happens in the
 #              runner's own clone, so a failure here leaves origin untouched.
 #   publish_npm — publish to npm using the version files from prepare.
-#   publish     — allow time for the npm version to become visible, then use
-#                 prepare's artifact for the GitHub release and MCP Registry.
+#   publish     — release the MCPB on GitHub, then check that npm serves the
+#                 new version before publishing to the MCP Registry.
 # Separate jobs notify Slack of a new, complete release or a failed attempt.
 #
 # ORDERING RULE: in cut mode the bump commit and tag are created in the
@@ -466,7 +466,7 @@ jobs:
         (!inputs.skip_github_release || !inputs.skip_registry)
       }}
     runs-on: ubuntu-latest
-    # Keep the environment timer off. The workflow waits only for a new npm publish.
+    # Keep the environment timer off. mcp-publisher checks npm below.
     environment: release-after-npm
     outputs:
       github_attempt: ${{ steps.release.outputs.published_attempt }}
@@ -477,10 +477,6 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - name: Wait for npm to make the new version available
-        if: ${{ !inputs.skip_registry && needs.publish_npm.outputs.published_attempt == github.run_attempt }}
-        run: sleep 546  # Increase the wait documented in 5b14ca7e by 30% (7 min × 60 s/min × 1.30).
-
       - *checkout_release
       - *download_release_assets
       - *verify_release_assets
@@ -525,6 +521,10 @@ jobs:
         run: |
           curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
           ./mcp-publisher --version
+
+      - name: Wait for the exact version on npm
+        if: ${{ !inputs.skip_registry && needs.publish_npm.outputs.published_attempt == github.run_attempt }}
+        run: ./mcp-publisher wait-for-npm --timeout 9m6s server.json  # Cap the wait at 7 min (5b14ca7e) × 1.30.
 
       - name: Publish to MCP Registry
         id: registry
