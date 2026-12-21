@@ -18,6 +18,7 @@
 import { MCPDevice } from '../dist/remote-device/device.js';
 import { HEARTBEAT_INTERVAL_MS, RemoteChannel } from '../dist/remote-device/remote-channel.js';
 import { exitProcess } from '../dist/utils/exit-process.js';
+import { BROADCAST_ROUTE, matchesClaimRoute } from './helpers/remote-calls-table.js';
 
 // Server-side windows this device's last_seen must fit inside: the offline
 // sweep (remote-dc-mcp src/server/constants.ts) and the dashboard's freshness
@@ -105,7 +106,7 @@ function makeFakeClient({ row = null, failClaims = 0, lostClaims = 0, writeLaten
       const wantsRow = selected === '*';
       const matches =
         filters.id === row?.id && filters.status === 'pending' && filters.device_id === claimDeviceId &&
-        filters['metadata->>execute_via_mqtt'] === String(row?.metadata?.execute_via_mqtt);
+        matchesClaimRoute(row, filters);
       const committed = !!row && matches && row.status === 'pending' && (!failed || claimAttempts <= lostClaims);
       if (committed) row.status = 'executing';
       lastClaim = { filters: { ...filters }, select: selected };
@@ -116,6 +117,10 @@ function makeFakeClient({ row = null, failClaims = 0, lostClaims = 0, writeLaten
     const builder = {
       eq: (col, value) => {
         filters[col] = value;
+        return builder;
+      },
+      or: (expression) => {
+        filters.or = expression;
         return builder;
       },
       gt: (col, value) => {
@@ -297,7 +302,7 @@ await test('the doorbell claim filters by id, device and pending status, and ask
   assert(claim.filters.id === 'x', `claim must filter on the call id: ${JSON.stringify(claim)}`);
   assert(claim.filters.device_id === DEVICE_ID, `claim must filter on this device: ${JSON.stringify(claim)}`);
   assert(claim.filters.status === 'pending', `claim must stay conditional on pending: ${JSON.stringify(claim)}`);
-  assert(claim.filters['metadata->>execute_via_mqtt'] === 'false', 'Broadcast requires the stored route to be false');
+  assert(claim.filters.or === BROADCAST_ROUTE, 'Broadcast accepts false or an absent route');
   assert(claim.select === '*', 'claim must select the row, or PostgREST returns no representation');
 });
 
@@ -352,7 +357,7 @@ await test('the final claim retry requires the same route and a returned row', a
     rc.onToolCall = payload => delivered.push(payload);
     await rc.onDoorbell({ call_id: 'x', device_id: DEVICE_ID });
     assert(client.claims() === 4 && client.attempts() === 0, 'four conditional updates without a separate read');
-    assert(client.lastClaim().filters['metadata->>execute_via_mqtt'] === 'false', 'retry must keep the Broadcast filter');
+    assert(client.lastClaim().filters.or === BROADCAST_ROUTE, 'retry must keep the Broadcast filter');
     if (mqtt) {
       assert(delivered.length === 0 && row.status === 'pending', 'retry cannot take an MQTT call');
     } else {

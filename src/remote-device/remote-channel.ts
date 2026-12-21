@@ -1244,8 +1244,11 @@ export class RemoteChannel {
                 .eq('device_id', this.deviceId)
                 .eq('status', 'pending')
                 .gt('timeout_at', 'now'); // PostgreSQL time avoids device clock skew.
-            if (source !== 'recovery') {
-                claim.eq('metadata->>execute_via_mqtt', source === 'mqtt' ? 'true' : 'false');
+            if (source === 'broadcast') {
+                // Older backends omit the route on Broadcast calls.
+                claim.or('metadata->>execute_via_mqtt.eq.false,metadata->>execute_via_mqtt.is.null');
+            } else if (source === 'mqtt') {
+                claim.eq('metadata->>execute_via_mqtt', 'true');
             }
             const { data, error } = await claim.select('*');
             if (generation !== this.authGeneration || this.shuttingDown || this.sessionLost || this.handlingSignedOut) return;

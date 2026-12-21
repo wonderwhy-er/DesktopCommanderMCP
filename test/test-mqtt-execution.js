@@ -51,12 +51,22 @@ test('MQTT requires an explicit true boolean even with cached execution enabled'
     assert.deepEqual(f.table.claimRequests, []);
 });
 
-test('neither live transport defaults a missing stored route', async () => {
-    const f = makeChannel(RemoteChannel, ['unrouted']);
-    await f.channel.onBroadcastDoorbell(broadcast('unrouted'));
-    await f.channel.onMqttDoorbell({ ...doorbell('unrouted'), execute_via_mqtt: true });
-    assert.equal(f.rows[0].status, 'pending');
-    assert.deepEqual(f.delivered, []);
+test('only Broadcast claims a missing or null route, even with cached MQTT execution enabled', async () => {
+    setFlags(true, true);
+    for (const metadata of [{ transport: 'broadcast_v1' }, { execute_via_mqtt: null }]) {
+        const f = makeChannel(RemoteChannel, ['unrouted']);
+        f.rows[0].metadata = metadata;
+        await f.channel.onMqttDoorbell({ ...doorbell('unrouted'), execute_via_mqtt: true });
+        assert.equal(f.rows[0].status, 'pending');
+        assert.deepEqual(f.delivered, []);
+
+        await f.channel.onBroadcastDoorbell(broadcast('unrouted'));
+        assert.equal(f.rows[0].status, 'executing');
+        await f.channel.onBroadcastDoorbell(broadcast('unrouted'));
+        assert.deepEqual(f.delivered, ['unrouted']);
+        assert.deepEqual(f.table.claimRequests, ['unrouted', 'unrouted', 'unrouted']);
+        assert.deepEqual(f.table.scans, []);
+    }
 });
 
 test('only new_call on the private user topic delivers Broadcast commands', async () => {
