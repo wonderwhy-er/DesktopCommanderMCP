@@ -128,6 +128,7 @@ export class TextFileHandler implements FileHandler {
                 }
                 const lineCount = TextFileHandler.countLines(content);
                 info.metadata!.lineCount = lineCount;
+                info.metadata!.endsWithNewline = lineBreakBetween(content.charCodeAt(content.length - 1), -1);
             } catch (error) {
                 // If reading fails, skip line count
             }
