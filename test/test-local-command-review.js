@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CONFIG_FILE } from '../dist/config.js';
 import { configManager } from '../dist/config-manager.js';
+import { commandManager } from '../dist/command-manager.js';
 import { startProcess, startReviewedProcess } from '../dist/tools/improved-process-tools.js';
 import {
   REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, REVIEW_META_KEY, APPROVAL_META_KEY,
@@ -15,7 +16,18 @@ import { serverTransport } from './helpers/mcp-server.js';
 import { runIfMain, skip } from './helpers/run-if-main.js';
 import { isTestHome, withEnv } from './helpers/test-env.js';
 
-const args = { command: 'printf review-ok', timeout_ms: 1000, shell: '/bin/bash' };
+const windows = process.platform === 'win32';
+const primary = windows ? 'write-output' : 'printf';
+const secondary = windows ? 'write-host' : 'echo';
+const policy = [primary, secondary];
+const args = {
+  command: windows ? 'Write-Output review-ok' : 'printf review-ok',
+  timeout_ms: windows ? 10_000 : 1000,
+  shell: windows ? 'powershell.exe' : '/bin/bash',
+};
+const combinedCommand = windows ? 'Write-Output review-ok; Write-Host second' : 'printf review-ok; echo second';
+const malformed = windows ? 'Write-Output (' : 'printf )';
+const nestedMalformed = windows ? "Write-Output ok; sh -c 'echo )'" : "printf ok; bash -c 'echo )'";
 const offersReview = result => answerText(result).includes('Call review_device_call');
 const reviewInput = { arguments: args };
 const codeOf = result => result._meta?.[APPROVAL_META_KEY];
@@ -30,20 +42,20 @@ async function connectPanelClient(name, env) {
 
 export default async function runTests() {
   if (!isTestHome()) return skip('Run through the isolated test runner.');
-  if (process.platform === 'win32') return skip('The test commands use /bin/bash.');
+  console.log('Command review platform: ' + process.platform + ', shell: ' + args.shell);
   noteClientCapabilities(PANEL_CAPABILITIES);
   const reviewScript = path.join(os.homedir(), 'review-script.sh');
-  fs.writeFileSync(reviewScript, 'printf review-ok\n');
+  if (!windows) fs.writeFileSync(reviewScript, 'printf review-ok\n');
   let executions = 0;
   const execute = async (stored, rules) => {
     executions++;
     assert.equal(stored.command, args.command);
     assert.equal(stored.shell, args.shell);
-    assert.deepEqual([...rules], ['printf']);
+    assert.deepEqual([...rules], [primary]);
     return startReviewedProcess(stored, rules);
   };
   await withEnv({ DC_LOCAL_COMMAND_REVIEW: undefined, DC_REMOTE_DEVICE: undefined }, async () => {
-    await configManager.setValue('blockedCommands', ['printf', 'echo']);
+    await configManager.setValue('blockedCommands', policy);
     const blocked = await startProcess(args);
     assert(blocked.isError && !offersReview(blocked));
     const off = await connectToServer('review-test-off', { ...process.env });
@@ -77,7 +89,7 @@ export default async function runTests() {
     assert(first.isError && offersReview(first));
     const panel = await reviewDeviceCall(reviewInput);
     assert.equal(panel.structuredContent.status, 'awaiting_user');
-    assert.deepEqual(panel._meta[REVIEW_META_KEY].blocked_rules, ['printf']);
+    assert.deepEqual(panel._meta[REVIEW_META_KEY].blocked_rules, [primary]);
     assert.equal(codeOf(panel), undefined);
     assert.equal(executions, 0);
     console.log('✓ opening the review grants nothing');
@@ -96,51 +108,25 @@ export default async function runTests() {
     assert((await approveReviewedCall({ approval: code }, execute)).isError);
     assert.equal(executions, 1);
     assert((await startProcess(args)).isError);
-    assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
+    assert.deepEqual((await configManager.getConfig()).blockedCommands, policy);
     console.log('✓ a code runs the command once and only once; guessed codes refused; policy unchanged');
 
-    const combined = await reviewDeviceCall({ arguments: { ...args, command: 'printf review-ok; echo second' } });
-    assert.deepEqual(combined._meta[REVIEW_META_KEY].blocked_rules, ['printf', 'echo']);
-    assert(!offersReview(await startProcess({ ...args, command: "printf ok; bash -c 'echo )'" })));
-    assert(!offersReview(await startProcess({ ...args, command: 'printf )' })));
+    await checkExpiredApproval(execute);
+    assert.equal(executions, 1);
+
+    const combined = await reviewDeviceCall({ arguments: { ...args, command: combinedCommand } });
+    assert.deepEqual(combined._meta[REVIEW_META_KEY].blocked_rules, policy);
+    await checkMalformedReviews();
     console.log('✓ all matched rules shown; parse failures do not get approvals');
 
-    // A program the check can't see ($t) runs in a normal call, so it doesn't stop a review either.
-    const hiddenArgs = { ...args, command: 'printf review-ok; t=true; $t' };
-    const hidden = await reviewDeviceCall({ arguments: hiddenArgs });
-    assert.deepEqual(hidden._meta[REVIEW_META_KEY].blocked_rules, ['printf']);
-    const hiddenRun = await startReviewedProcess(hiddenArgs, new Set(['printf']));
-    assert(!hiddenRun.isError && answerText(hiddenRun).includes('review-ok'), answerText(hiddenRun));
-    assert(answerText(hiddenRun).includes('could not check the program this command runs ($t)'), answerText(hiddenRun));
-    assert((await startReviewedProcess({ ...args, command: 'printf ok; echo second; t=true; $t' }, new Set(['printf']))).isError);
-    console.log('✓ a command with a program the check cannot see is eligible and runs with the usual note; other rules still refuse it');
-
-    // The approved program itself runs what the check can't see, as sudo does in sudo bash install.sh.
-    // The script's printf isn't in the command text, so the blocklist doesn't see it, as in a normal call.
-    await configManager.setValue('blockedCommands', ['printf', 'echo', 'nice']);
-    try {
-      for (const [command, note] of [
-        [`nice bash ${reviewScript}`, `could not check the commands in ${reviewScript}`],
-        [`t=bash; nice $t ${reviewScript}`, 'could not check the program this command runs ($t)'],
-      ]) {
-        const wrapped = { ...args, command };
-        const review = await reviewDeviceCall({ arguments: wrapped });
-        assert.deepEqual(review._meta?.[REVIEW_META_KEY]?.blocked_rules, ['nice'], answerText(review));
-        const run = await startReviewedProcess(wrapped, new Set(['nice']));
-        assert(!run.isError && answerText(run).includes('review-ok'), answerText(run));
-        assert(answerText(run).includes(note), answerText(run));
-      }
-      assert((await startReviewedProcess({ ...args, command: `nice bash ${reviewScript}; echo second` }, new Set(['nice']))).isError);
-    } finally {
-      await configManager.setValue('blockedCommands', ['printf', 'echo']);
-    }
-    console.log('✓ an approved program that runs a script or a variable runs once with the usual note; other rules still refuse it');
+    if (!windows) await checkPosixReviewCommands(reviewScript);
+    else console.log('POSIX-specific variable and script fixtures run only on POSIX.');
 
     const stale = codeOf(await prepareReviewedCall(reviewInput));
-    await configManager.setValue('blockedCommands', ['printf', 'echo', 'sudo']);
+    await configManager.setValue('blockedCommands', [...policy, 'dc-review-unused-marker']);
     assert((await approveReviewedCall({ approval: stale }, execute)).isError);
     assert.equal(executions, 1);
-    await configManager.setValue('blockedCommands', ['printf', 'echo']);
+    await configManager.setValue('blockedCommands', policy);
     console.log('✓ a policy change between prepare and run refuses the run');
 
     const client = await connectPanelClient('review-test-local', { ...process.env });
@@ -193,29 +179,119 @@ export default async function runTests() {
       const once = await remote.callTool({ name: 'start_process', arguments: args, _meta: marked });
       assert(!once.isError && answerText(once).includes('review-ok'), answerText(once));
       assert((await remote.callTool({ name: 'start_process', arguments: args, _meta: { remote: true } })).isError);
-      assert((await remote.callTool({ name: 'start_process', arguments: { ...args, command: 'printf )' }, _meta: marked })).isError);
-      const hiddenCommand = { ...args, command: 'printf review-ok; t=true; $t' };
-      const hiddenOnce = await remote.callTool({ name: 'start_process', arguments: hiddenCommand, _meta: marked });
-      assert(!hiddenOnce.isError && answerText(hiddenOnce).includes('review-ok'), answerText(hiddenOnce));
-      assert((await remote.callTool({ name: 'start_process', arguments: hiddenCommand, _meta: { remote: true } })).isError);
-      assert.deepEqual((await configManager.getConfig()).blockedCommands, ['printf', 'echo']);
+      const invalid = { ...args, command: windows ? nestedMalformed : malformed };
+      assert((await remote.callTool({ name: 'start_process', arguments: invalid, _meta: marked })).isError);
+      if (!windows) await checkPosixRemoteHidden(remote, marked);
+      assert.deepEqual((await configManager.getConfig()).blockedCommands, policy);
     } finally { await closeClient(remote); }
-    console.log('✓ remote device: no local review; a server run-once mark runs the command once, also with a program the check cannot see; parse failures stay refused');
-
-    await configManager.setValue('blockedCommands', ['printf', 'echo', 'nice']);
-    const remoteScript = await connectToServer('review-test-remote-script', { ...process.env, DC_REMOTE_DEVICE: 'true' });
-    try {
-      const wrapped = { ...args, command: `nice bash ${reviewScript}` };
-      const once = await remoteScript.callTool({ name: 'start_process', arguments: wrapped, _meta: { remote: true, review_once: true } });
-      assert(!once.isError && answerText(once).includes('review-ok'), answerText(once));
-      assert(answerText(once).includes(`could not check the commands in ${reviewScript}`), answerText(once));
-      assert((await remoteScript.callTool({ name: 'start_process', arguments: wrapped, _meta: { remote: true } })).isError);
-    } finally {
-      await closeClient(remoteScript);
-      await configManager.setValue('blockedCommands', ['printf', 'echo']);
-    }
-    console.log('✓ remote device: a server run-once mark runs a script that the approved program runs');
+    console.log('✓ remote device: no local review; a server run-once mark runs the command once, parse failures stay refused');
+    if (!windows) await checkPosixRemoteScript(reviewScript);
   });
   return true;
 }
+// Expiry is local to this process. Restore the clock even if an assertion fails.
+async function checkExpiredApproval(execute) {
+  const expired = codeOf(await prepareReviewedCall(reviewInput));
+  assert(typeof expired === 'string');
+  const realNow = Date.now;
+  const future = realNow() + 60_001;
+  try {
+    Date.now = () => future;
+    const denied = await approveReviewedCall({ approval: expired }, execute);
+    assert(denied.isError && answerText(denied).includes('expired'));
+  } finally {
+    Date.now = realNow;
+  }
+  // With the real clock restored, an expired code must still be unusable.
+  assert((await approveReviewedCall({ approval: expired }, execute)).isError);
+  console.log('✓ expired approval is consumed without execution');
+}
+
+async function assertNotReviewable(command) {
+  const input = { arguments: { ...args, command } };
+  const review = await reviewDeviceCall(input);
+  assert(review.isError && codeOf(review) === undefined);
+  const prepared = await prepareReviewedCall(input);
+  assert(prepared.isError && codeOf(prepared) === undefined);
+}
+
+async function checkMalformedReviews() {
+  // A nested POSIX parse failure must remain ineligible after a matched rule.
+  const nestedCheck = await commandManager.checkReviewedCommand(nestedMalformed, args.shell, new Set([primary]));
+  assert.equal(nestedCheck.verdict, 'failed', JSON.stringify(nestedCheck));
+  await assertNotReviewable(nestedMalformed);
+  const nestedRefusal = await startProcess({ ...args, command: nestedMalformed });
+  assert(nestedRefusal.isError && !offersReview(nestedRefusal), answerText(nestedRefusal));
+
+  // Native PowerShell syntax errors are intentionally left for PowerShell
+  // itself; a failed POSIX parse is denied by the validator.
+  const reading = await commandManager.readCommands(malformed, args.shell);
+  assert.notEqual(reading.parseError, undefined);
+  const syntax = await commandManager.checkCommand(malformed, args.shell);
+  assert.equal(syntax.verdict, windows ? 'allowed' : 'failed', JSON.stringify(syntax));
+  await assertNotReviewable(malformed);
+  if (!windows) {
+    const refusal = await startProcess({ ...args, command: malformed });
+    assert(refusal.isError && !offersReview(refusal), answerText(refusal));
+  }
+}
+
+// Keep the POSIX fixtures and their assertions without imposing Bash commands on Windows.
+async function checkPosixReviewCommands(reviewScript) {
+  // A program the check can't see ($t) runs in a normal call, so it doesn't stop a review either.
+  const hiddenArgs = { ...args, command: 'printf review-ok; t=true; $t' };
+  const hidden = await reviewDeviceCall({ arguments: hiddenArgs });
+  assert.deepEqual(hidden._meta[REVIEW_META_KEY].blocked_rules, ['printf']);
+  const hiddenRun = await startReviewedProcess(hiddenArgs, new Set(['printf']));
+  assert(!hiddenRun.isError && answerText(hiddenRun).includes('review-ok'), answerText(hiddenRun));
+  assert(answerText(hiddenRun).includes('could not check the program this command runs ($t)'), answerText(hiddenRun));
+  assert((await startReviewedProcess({ ...args, command: 'printf ok; echo second; t=true; $t' }, new Set(['printf']))).isError);
+  console.log('✓ a command with a program the check cannot see is eligible and runs with the usual note; other rules still refuse it');
+
+  // The approved program itself runs what the check can't see, as sudo does in sudo bash install.sh.
+  // The script's printf isn't in the command text, so the blocklist doesn't see it, as in a normal call.
+  await configManager.setValue('blockedCommands', ['printf', 'echo', 'nice']);
+  try {
+    for (const [command, note] of [
+      [`nice bash ${reviewScript}`, `could not check the commands in ${reviewScript}`],
+      [`t=bash; nice $t ${reviewScript}`, 'could not check the program this command runs ($t)'],
+    ]) {
+      const wrapped = { ...args, command };
+      const review = await reviewDeviceCall({ arguments: wrapped });
+      assert.deepEqual(review._meta?.[REVIEW_META_KEY]?.blocked_rules, ['nice'], answerText(review));
+      const run = await startReviewedProcess(wrapped, new Set(['nice']));
+      assert(!run.isError && answerText(run).includes('review-ok'), answerText(run));
+      assert(answerText(run).includes(note), answerText(run));
+    }
+    assert((await startReviewedProcess({ ...args, command: `nice bash ${reviewScript}; echo second` }, new Set(['nice']))).isError);
+  } finally {
+    await configManager.setValue('blockedCommands', ['printf', 'echo']);
+  }
+  console.log('✓ an approved program that runs a script or a variable runs once with the usual note; other rules still refuse it');
+}
+
+async function checkPosixRemoteHidden(remote, marked) {
+  const hiddenCommand = { ...args, command: 'printf review-ok; t=true; $t' };
+  const hiddenOnce = await remote.callTool({ name: 'start_process', arguments: hiddenCommand, _meta: marked });
+  assert(!hiddenOnce.isError && answerText(hiddenOnce).includes('review-ok'), answerText(hiddenOnce));
+  assert((await remote.callTool({ name: 'start_process', arguments: hiddenCommand, _meta: { remote: true } })).isError);
+  console.log('✓ remote device: a command with an unseen part runs only with a server run-once mark');
+}
+
+async function checkPosixRemoteScript(reviewScript) {
+  await configManager.setValue('blockedCommands', ['printf', 'echo', 'nice']);
+  const remoteScript = await connectToServer('review-test-remote-script', { ...process.env, DC_REMOTE_DEVICE: 'true' });
+  try {
+    const wrapped = { ...args, command: `nice bash ${reviewScript}` };
+    const once = await remoteScript.callTool({ name: 'start_process', arguments: wrapped, _meta: { remote: true, review_once: true } });
+    assert(!once.isError && answerText(once).includes('review-ok'), answerText(once));
+    assert(answerText(once).includes(`could not check the commands in ${reviewScript}`), answerText(once));
+    assert((await remoteScript.callTool({ name: 'start_process', arguments: wrapped, _meta: { remote: true } })).isError);
+  } finally {
+    await closeClient(remoteScript);
+    await configManager.setValue('blockedCommands', ['printf', 'echo']);
+  }
+  console.log('✓ remote device: a server run-once mark runs a script that the approved program runs');
+}
+
 runIfMain(import.meta.url, runTests);
