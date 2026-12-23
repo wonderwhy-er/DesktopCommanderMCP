@@ -1,18 +1,19 @@
 import { connect, type IClientOptions, type MqttClient } from "mqtt";
-import { observeTransport } from "../transport-telemetry.js";
 
 // Ids become literal topic segments; reject separators and MQTT wildcards.
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CONNECT_TIMEOUT_MS = 10_000;
 
-/** Identify a call for MQTT observation. */
-export interface MqttDoorbell {
+export type MqttDoorbell = {
 	call_id: string;
 	user_id: string;
 	device_id: string;
-	// Accepted from existing backend publishers; never controls execution or telemetry.
-	IS_MQTT_EXECUTION_ENABLED?: boolean;
-}
+	execute_via_mqtt: boolean;
+};
+
+const MQTT_DOORBELL_FIELDS = new Set([
+	"call_id", "user_id", "device_id", "execute_via_mqtt",
+]);
 
 export interface MqttConfig {
 	url: string;
@@ -202,113 +203,20 @@ export class MqttTransport {
 					invalid();
 					return;
 				}
-				const keys =
-					payload && typeof payload === "object" ? Object.keys(payload) : [];
-				const hasExecutionFlag = keys.includes("IS_MQTT_EXECUTION_ENABLED");
-				const baseKeyCount = 3 + Number(hasExecutionFlag);
 				if (
-					keys.length !== baseKeyCount ||
-					(hasExecutionFlag && typeof payload.IS_MQTT_EXECUTION_ENABLED !== "boolean") ||
-					keys.some(
-						(key) =>
-							![
-								"call_id",
-								"user_id",
-								"device_id",
-								...(hasExecutionFlag ? ["IS_MQTT_EXECUTION_ENABLED"] : []),
-							].includes(key),
-					) ||
 					typeof payload?.call_id !== "string" ||
 					!ID.test(payload.call_id) ||
 					payload.user_id !== this.userId ||
-					payload.device_id !== this.deviceId
+					payload.device_id !== this.deviceId ||
+					typeof payload.execute_via_mqtt !== "boolean" ||
+					Object.keys(payload).some(key => !MQTT_DOORBELL_FIELDS.has(key))
 				) {
 					invalid();
 					return;
 				}
-				observeTransport({ stage: 'received_from_backend', callId:payload.call_id, deviceId: this.deviceId, userId: this.userId, transport:'mqtt' });
-				console.debug("[MQTT] Observed doorbell notification");
 				void this.onDoorbell(payload).catch(() => {});
 			});
 		});
-	}
-
-	/** Publish one bounded result attempt without queuing it for a later connection. */
-	async publishResult(callId: string, originInstance: string): Promise<void> {
-		if (
-			![callId, originInstance].every(
-				(value) => typeof value === "string" && ID.test(value),
-			)
-		) {
-			throw new Error("Invalid MQTT result identity");
-		}
-		const client = this.client;
-		if (
-			this.stopped ||
-			!this.ready ||
-			!client?.connected
-		) {
-			throw new Error("MQTT result transport unavailable");
-		}
-		const topic = `dc/mqtt/v1/users/${this.userId}/devices/${this.deviceId}/result-${originInstance}`;
-		// Buffer identity keeps concurrent publishes of the same call separate locally.
-		// need to verify that payload is correct and this is what expected  on other side.
-		const payload = Buffer.from(JSON.stringify({ call_id: callId }));
-		try {
-			await new Promise<void>((resolve, reject) => {
-				let settled = false;
-				let messageId: number | undefined;
-				const finish = (error?: Error) => {
-					if (settled) return;
-					settled = true;
-					clearTimeout(timer);
-					client.off("close", onClose);
-					client.off("packetsend", onPacket);
-					if (error) {
-						// Only the application retries; discard an unacknowledged packet.
-						if (messageId !== undefined)
-							client.removeOutgoingMessage(messageId);
-						reject(error);
-					} else {
-						resolve();
-					}
-				};
-				const onClose = () =>
-					finish(new Error("MQTT disconnected before result acknowledgement"));
-				const onPacket = (packet: {
-					cmd: string;
-					topic?: string;
-					payload?: string | Buffer;
-					messageId?: number;
-				}) => {
-					if (
-						packet.cmd === "publish" &&
-						packet.topic === topic &&
-						packet.payload === payload
-					)
-						messageId = packet.messageId;
-				};
-				// A timeout settles only this publish: finish() removes its own listeners and outgoing
-				// message, and the connection stays up for the others.
-				const timer = setTimeout(
-					() => finish(new Error("MQTT result acknowledgement timed out")),
-					5_000,
-				);
-				client.once("close", onClose);
-				client.on("packetsend", onPacket);
-				try {
-					observeTransport({ stage: 'publish_from_device', callId, deviceId: this.deviceId, userId: this.userId, transport:'mqtt' });
-					client.publish(topic, payload, { qos: 1, retain: false }, (error) => {
-						// MQTT.js can fail pending publishes during shutdown before their close listeners run.
-						if (error && (this.stopped || !client.connected)) return onClose();
-						finish(error ? new Error("MQTT result publish failed") : undefined);
-					});
-				} catch {
-					finish(new Error("MQTT result publish failed"));
-				}
-			});
-		} finally {
-		}
 	}
 
 	/** Stop reconnects, reject pending startup and withdraw readiness on sign-out/shutdown. */

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import releaseVersion from './release-version.cjs';
 
-const { nextStableVersion } = releaseVersion;
+const { nextStableVersion, nextAlphaVersion } = releaseVersion;
 
 // Read command line arguments
 const shouldBump = process.argv.includes('--bump');
@@ -15,7 +15,9 @@ let version = pkg.version;
 
 // Bump version if requested
 if (shouldBump) {
-    version = nextStableVersion(version, bumpType);
+    version = process.argv.includes('--alpha')
+        ? nextAlphaVersion(version)
+        : nextStableVersion(version, bumpType);
     // Update package.json
     pkg.version = version;
     writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');

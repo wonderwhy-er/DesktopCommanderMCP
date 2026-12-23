@@ -2,12 +2,12 @@
 #
 # Two ways to start a release:
 #
-#   1. Terminal: `npm run release` locally — tests, bumps, commits, pushes the
-#      vX.Y.Z tag. The tag push triggers this workflow, which does all
-#      publishing.
+#   1. Terminal: `npm run release` builds locally, bumps the version and
+#      pushes the commit and vX.Y.Z tag. This workflow tests that commit
+#      before publishing. If tests fail, the tag stays on GitHub.
 #   2. GitHub UI: Actions → Release → Run workflow → pick a `bump`
 #      (patch/minor/major). CI then runs the tests, bumps the version, commits
-#      and tags main itself, and continues straight into publishing — no local
+#      and tags the selected branch, and continues into publishing — no local
 #      setup needed at all. (The tag is pushed with GITHUB_TOKEN, which never
 #      triggers a second run — this run carries on with the release.)
 #
@@ -15,7 +15,7 @@
 # (Anthropic's directory scanner ingests it from there) → MCP Registry publish
 # (OIDC, no secrets).
 #
-# Three jobs in order:
+# Three release jobs in order:
 #
 #   prepare  — tests, version bump, tag, MCPB build, and the single push that
 #              writes to origin. Everything before that push happens in the
@@ -23,6 +23,7 @@
 #   publish_npm — publish to npm using the version files from prepare.
 #   publish     — allow time for the npm version to become visible, then use
 #                 prepare's artifact for the GitHub release and MCP Registry.
+# Separate jobs notify Slack of a new, complete release or a failed attempt.
 #
 # ORDERING RULE: in cut mode the bump commit and tag are created in the
 # runner's clone and pushed only after the MCPB bundle is built and verified.
@@ -51,7 +52,7 @@
 # are safe. With several runs queued for the same tag, GitHub keeps only the
 # newest pending one.
 #
-# No secrets required. npm auth = OIDC trusted publishing (configured on
+# Publishing needs no secrets. npm auth = OIDC trusted publishing (configured on
 # npmjs.com: package Settings → Trusted Publisher → this repo + release.yml).
 # MCP Registry auth = OIDC (grants io.github.wonderwhy-er/* to workflows
 # running in this repo automatically).
@@ -64,7 +65,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: 'Cut a NEW release from main with this version bump'
+        description: 'Cut a NEW release from main or production with this version bump'
         required: false
         type: choice
         options: ['none', 'patch', 'minor', 'major']
@@ -133,7 +134,7 @@ jobs:
       #   push of a v* tag         → mode=tag, release that tag
       #   push of a test-v* tag    → mode=tag + rehearsal (nothing publishes)
       #   dispatch with tag=vX.Y.Z → mode=tag, re-release that tag
-      #   dispatch with bump=...   → mode=cut, bump+tag main here in CI
+      #   dispatch with bump=...   → mode=cut, bump+tag the selected branch in CI
       - name: Resolve release mode
         id: mode
         env:
@@ -175,7 +176,10 @@ jobs:
             fi
             echo "ref=$TAG" >> "$GITHUB_OUTPUT"
           else
-            echo "ref=main" >> "$GITHUB_OUTPUT"
+            case "$GITHUB_REF" in
+              refs/heads/main|refs/heads/production) echo "ref=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT" ;;
+              *) echo "::error::Select main or production to cut a stable release"; exit 1 ;;
+            esac
           fi
           if [ "$REHEARSAL" = "true" ]; then
             echo "::notice::REHEARSAL MODE — nothing will be published"
@@ -204,15 +208,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Cut mode normally runs tests. Skipping is explicit and opt-in for a
-      # release candidate already validated on the target platforms. Install,
-      # MCPB build, version checks and bundle verification still run.
-      - name: Run tests (cut mode)
-        if: steps.mode.outputs.mode == 'cut' && !inputs.skip_tests
+      # Test both new cuts and stable tags, including retries by tag.
+      # Keep test-v* rehearsals focused on packaging and publication checks.
+      - name: Run release tests
+        if: (steps.mode.outputs.mode == 'cut' || steps.mode.outputs.rehearsal == 'false') && !inputs.skip_tests
         run: npm test
 
       - name: Note skipped release tests
-        if: steps.mode.outputs.mode == 'cut' && inputs.skip_tests
+        if: inputs.skip_tests
         run: echo "::warning::Full tests deliberately skipped for this release; MCPB build and verification still run"
 
       # Local only. The commit and tag stay in the runner's clone until the
@@ -234,7 +237,7 @@ jobs:
           # Resume instead of bumping. A previous run can push the release
           # commit and tag and then fail while publishing; re-running it must
           # finish that version, not cut a second one. Only resume while the
-          # release is still incomplete — after a clean release main's HEAD is
+          # release is still incomplete — after a clean release the branch tip is
           # also a tagged release commit, and that must bump normally.
           HEAD_SHA=$(git rev-parse HEAD)
           REMOTE_SHA=$(git ls-remote --tags origin "refs/tags/v$CURRENT" | awk '{print $1}' | head -1)
@@ -331,7 +334,7 @@ jobs:
 
       # Point of no return, and the only step that writes to origin. Tests,
       # the version checks and the bundle build have all passed by now, so a
-      # tag can never outlive a broken release. --atomic keeps main and the
+      # tag can never outlive a broken release. --atomic keeps the branch and
       # tag from ever landing separately.
       - name: Push release commit and tag (cut mode)
         if: steps.mode.outputs.mode == 'cut' && steps.bump.outputs.resumed != 'true'
@@ -350,13 +353,13 @@ jobs:
             echo "registry already has $VERSION — refusing to cut a tag for it"; exit 1
           fi
           if [ "$REHEARSAL" = "true" ]; then
-            echo "REHEARSAL: would push HEAD:main and $TAG, pushing nothing"; exit 0
+            echo "REHEARSAL: would push HEAD:$GITHUB_REF and $TAG, pushing nothing"; exit 0
           fi
-          git push --atomic origin HEAD:main "refs/tags/$TAG"
+          git push --atomic origin "HEAD:$GITHUB_REF" "refs/tags/$TAG"
           echo "Pushed $TAG (a GITHUB_TOKEN push triggers nothing; this run continues the release)"
 
       # A real release checks out the tag it just pushed. A cut-mode
-      # rehearsal never pushed one, so publish runs against main with the
+      # rehearsal never pushed one, so publish runs against the branch with the
       # bumped version files from the artifact laid over it.
       - name: Resolve publish ref
         id: publishref
@@ -366,8 +369,8 @@ jobs:
           if git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
             echo "ref=$TAG" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::$TAG is not on origin — publish will run against main with the bumped version files overlaid"
-            echo "ref=main" >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG is not on origin — publish will run against $GITHUB_REF_NAME with the bumped version files overlaid"
+            echo "ref=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Upload release assets
@@ -389,6 +392,8 @@ jobs:
     needs: prepare
     if: ${{ !inputs.skip_npm }}
     runs-on: ubuntu-latest
+    outputs:
+      published_attempt: ${{ steps.npm.outputs.published_attempt }}
     env:
       REHEARSAL: ${{ needs.prepare.outputs.rehearsal }}
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -435,6 +440,7 @@ jobs:
         run: npm install -g npm@latest && npm --version
 
       - name: Publish to npm
+        id: npm
         run: |
           if [ "$REHEARSAL" = "true" ]; then
             echo "REHEARSAL: npm publish --dry-run (packs the tarball, uploads nothing)"
@@ -446,6 +452,7 @@ jobs:
             echo "npm already has $VERSION — skipping publish"
           else
             npm publish
+            echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
           echo "- npm: https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/$VERSION" >> "$GITHUB_STEP_SUMMARY"
 
@@ -459,8 +466,12 @@ jobs:
         (!inputs.skip_github_release || !inputs.skip_registry)
       }}
     runs-on: ubuntu-latest
-    # Set a 7-minute Wait timer for this environment under Settings → Environments.
+    timeout-minutes: 10  # Limit the publish runner to 10 minutes after the environment wait.
+    # Set a 7-minute wait timer in Settings → Environments. GitHub waits before assigning a runner.
     environment: release-after-npm
+    outputs:
+      github_attempt: ${{ steps.release.outputs.published_attempt }}
+      registry_attempt: ${{ steps.registry.outputs.published_attempt }}
     env:
       MODE: ${{ needs.prepare.outputs.mode }}
       REHEARSAL: ${{ needs.prepare.outputs.rehearsal }}
@@ -472,6 +483,7 @@ jobs:
       - *verify_release_assets
 
       - name: Create GitHub release and attach MCPB
+        id: release
         if: ${{ !inputs.skip_github_release }}
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -498,6 +510,7 @@ jobs:
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "Release Notes — $TAG" --generate-notes --verify-tag
+            echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
           gh release upload "$TAG" "$MCPB" --repo "$GITHUB_REPOSITORY" --clobber
 
@@ -511,6 +524,7 @@ jobs:
           ./mcp-publisher --version
 
       - name: Publish to MCP Registry
+        id: registry
         if: ${{ !inputs.skip_registry }}
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -532,7 +546,17 @@ jobs:
           fi
           ./mcp-publisher validate server.json
           ./mcp-publisher login github-oidc
-          ./mcp-publisher publish
+          # A lost response can leave the version published. Accept only an identical version on retry.
+          if ! timeout 5m bash -c '  # The release policy allows five minutes for all MCP attempts.
+            # mcp-publisher publish --help: 0 disables its backoff so this loop controls the interval.
+            until ./mcp-publisher publish --retry-timeout 0 --skip-existing; do
+              sleep 15  # Retry failed MCP publishes every 15 seconds per the release policy.
+            done
+          '; then
+            echo "::error::MCP Registry did not confirm publication of $VERSION within five minutes."
+            exit 1
+          fi
+          echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Verify registry publish
         if: ${{ !inputs.skip_registry }}
@@ -576,3 +600,38 @@ jobs:
               echo "- MCP Registry: io.github.wonderwhy-er/desktop-commander @ $VERSION"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # A retry can reuse successful jobs from an earlier attempt. Announce only
+  # when this attempt published something new and all targets succeeded.
+  notify:
+    needs: [prepare, publish_npm, publish]
+    if: >-
+      github.repository == 'wonderwhy-er/DesktopCommanderMCP' &&
+      needs.prepare.outputs.rehearsal == 'false' &&
+      !inputs.skip_npm && !inputs.skip_github_release && !inputs.skip_registry &&
+      (needs.publish_npm.outputs.published_attempt == github.run_attempt ||
+       needs.publish.outputs.github_attempt == github.run_attempt ||
+       needs.publish.outputs.registry_attempt == github.run_attempt)
+    permissions: {}
+    uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # Early failures can leave prepare's version and rehearsal outputs empty.
+  notify_failure:
+    needs: [prepare, publish_npm, publish]
+    if: >-
+      failure() && !cancelled() && !github.event.deleted &&
+      github.repository == 'wonderwhy-er/DesktopCommanderMCP' &&
+      !inputs.rehearsal && !startsWith(inputs.tag, 'test-v') &&
+      !(github.event_name == 'push' && startsWith(github.ref_name, 'test-v'))
+    permissions: {}
+    uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
+    with:
+      failed_job: >-
+        ${{ needs.prepare.result == 'failure' && 'prepare' ||
+            needs.publish_npm.result == 'failure' && 'publish_npm' || 'publish' }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

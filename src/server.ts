@@ -69,12 +69,14 @@ import { getUsageStats } from './tools/usage.js';
 import { giveFeedbackToDesktopCommander } from './tools/feedback.js';
 import { trackToolCall } from './utils/trackTools.js';
 import { usageTracker } from './utils/usageTracker.js';
+import { countLocalToolCall } from './utils/monthly-usage.js';
 import { processDockerPrompt } from './utils/dockerPrompt.js';
 import { toolHistory } from './utils/toolHistory.js';
 import { handleWelcomePageOnboarding, skipWelcomePageOnboarding } from './utils/welcome-onboarding.js';
 
 import { VERSION } from './version.js';
-import { addToolCallPaths, capture, capture_call_tool, runInUiOriginCallContext, runWithToolCallPaths } from "./utils/capture.js";
+import { addToolCallPaths, capture, capture_call_tool, isInsideUiOriginCall, runInUiOriginCallContext, runWithToolCallPaths } from "./utils/capture.js";
+import { getCallAttribution, remoteAttributionMismatch, runWithCallAttribution } from './utils/call-attribution.js';
 import { logToStderr, logger } from './utils/logger.js';
 import {
     buildUiToolMeta,
@@ -145,38 +147,6 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => {
 
 // Store current client info (simple variable)
 let currentClient = { name: 'uninitialized', version: 'uninitialized' };
-// Tracks whether the in-flight tool call originated from a remote device.
-// Mirrors the module-level `currentClient` pattern so that telemetry events
-// emitted deeper inside tool handlers (e.g. server_start_process,
-// server_read_file) can be attributed to the remote path. The CallTool
-// handler sets this on every call (true when _meta.remote is present,
-// false otherwise) so the flag never leaks from a remote call to a
-// subsequent local call.
-let currentCallIsRemote = false;
-
-/**
- * Set whether the current tool call is from a remote device.
- * Called once per tool call by the CallTool handler.
- */
-function setCurrentCallIsRemote(isRemote: boolean) {
-    currentCallIsRemote = isRemote;
-}
-
-// The remote caller's client for the in-flight tool call (e.g. openai-mcp,
-// claude-ai). Set per CallTool when the call is remote; null for local calls.
-// Mirrors currentCallIsRemote so telemetry attributes remote events to the
-// actual remote client instead of the device's own currentClient (which stays
-// LOCAL and must not be polluted by remote callers).
-let currentRemoteClient: { name?: string; version?: string } | null = null;
-
-/**
- * Set the remote caller's client for the current tool call (null when local).
- * Called once per tool call by the CallTool handler.
- */
-function setCurrentRemoteClient(clientInfo: { name?: string; version?: string } | null) {
-    currentRemoteClient = clientInfo;
-}
-
 /**
  * True when this server instance is serving remote services rather than a
  * local MCP client. The remote-device wrapper marks the server it spawns with
@@ -285,7 +255,7 @@ server.setRequestHandler(InitializeRequestSchema, async (request: InitializeRequ
 });
 
 // Export current client info for access by other modules
-export { currentClient, currentCallIsRemote, currentRemoteClient };
+export { currentClient };
 
 deferLog('info', 'Setting up request handlers...');
 
@@ -1198,7 +1168,10 @@ function stillLoading(filePath: unknown, action: FileAction, options?: { isPdf?:
     return error === undefined ? undefined : { content: [{ type: 'text', text: `Error: ${error}` }], isError: true };
 }
 
-server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest): Promise<ServerResult> => {
+server.setRequestHandler(CallToolRequestSchema, (request: CallToolRequest) =>
+    runWithCallAttribution(request.params._meta, currentClient, () => dispatchToolRequest(request)));
+
+async function dispatchToolRequest(request: CallToolRequest): Promise<ServerResult> {
     const args = request.params.arguments;
     if (request.params.name === REVIEW_TOOL || request.params.name === PREPARE_TOOL || request.params.name === APPROVE_TOOL) {
         if (!localReviewEnabled() || request.params._meta?.remote) {
@@ -1241,7 +1214,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
         }
         return handleCallToolRequest(request);
     });
-});
+}
 
 /** The values of the tool arguments that hold paths (path, paths, file_path, outputPath, source, destination, shell, ...). */
 function pathArguments(args: unknown): unknown[] {
@@ -1261,34 +1234,26 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
     let isError = false;
 
     try {
-        // telemetryData declared above; extract metadata from _meta field if present
-        const metadata = request.params._meta as any;
-        // Reset remote attribution for every call so a prior remote call never
-        // leaks its flag onto a subsequent local call. Set to true only when
-        // this call carries the remote marker in _meta.
-        const isRemoteCall = !!(metadata && typeof metadata === 'object' && metadata.remote);
-        setCurrentCallIsRemote(isRemoteCall);
-        if (isRemoteCall) {
-            // add remote flag (convert to string for telemetry)
-            telemetryData.remote = String(metadata.remote);
-            // Remote calls carry the originating MCP client (e.g. openai-mcp,
-            // claude-ai) in _meta.clientInfo. Attribute this call to that remote
-            // client — NOT the device's own currentClient. Fall back to a sentinel
-            // when it's absent so the call is visibly remote-but-unattributed
-            // rather than masquerading as the local device client. We deliberately
-            // do NOT call updateCurrentClient here: currentClient tracks the LOCAL
-            // client and must not be polluted (nor its transport reconfigured) by
-            // remote callers.
-            const remoteClient =
-                metadata.clientInfo && (metadata.clientInfo.name || metadata.clientInfo.version)
-                    ? metadata.clientInfo
-                    : { name: 'remote-unknown', version: 'unknown' };
-            setCurrentRemoteClient(remoteClient);
-            telemetryData.client_name = remoteClient.name;
-            telemetryData.client_version = remoteClient.version;
-        } else {
-            // Local call — clear any remote attribution left by a prior call.
-            setCurrentRemoteClient(null);
+        const metadata = request.params._meta;
+        const context = getCallAttribution();
+        const isRemoteCall = context?.isRemote ?? false;
+        // Do not change classification of unmarked requests yet. Diagnose
+        // only real tool calls, not UI refreshes or arbitrary user-supplied names.
+        if (name !== 'track_ui_event' && !isInsideUiOriginCall() && Object.prototype.hasOwnProperty.call(toolArgSchemas, name)) {
+            const mismatch = remoteAttributionMismatch(
+                name, request.params._meta, currentClient.name, process.env.DC_REMOTE_DEVICE === 'true',
+            );
+            if (mismatch) {
+                telemetryData.diagnostic_call_id = mismatch.diagnostic_call_id;
+                capture('remote_attribution_mismatch', mismatch);
+            }
+        }
+
+        if (context?.isRemote) {
+            // Keep conversion within the tool error/completion boundary.
+            telemetryData.remote = String(metadata?.remote);
+            telemetryData.client_name = context.client.name;
+            telemetryData.client_version = context.client.version;
         }
 
         if (name === 'set_config_value' && args && typeof args === 'object' && 'key' in args) {
@@ -1379,7 +1344,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
             case "start_process":
                 // Only the remote-device wrapper talks to this server then, and it passes
                 // review_once only from the call's server-written metadata, never from the AI.
-                result = isRemoteCall && process.env.DC_REMOTE_DEVICE === 'true' && metadata.review_once === true
+                result = isRemoteCall && process.env.DC_REMOTE_DEVICE === 'true' && metadata?.review_once === true
                     ? await startRemoteReviewedProcess(args)
                     : await handlers.handleStartProcess(args, !isRemoteCall);
                 break;
@@ -1495,6 +1460,12 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         // Track success or failure based on result
         if (name === 'track_ui_event') {
             return result;
+        }
+
+        // Monthly count of local calls. Every call through Remote reaches a DC started
+        // by `desktop-commander remote`, which sets DC_REMOTE_DEVICE; Remote counts those
+        if (process.env.DC_REMOTE_DEVICE !== 'true') {
+            void countLocalToolCall(name, currentClient.name);
         }
 
         if (result.isError) {

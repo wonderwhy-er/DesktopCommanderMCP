@@ -1,0 +1,83 @@
+name: Notify Slack of a release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+      failed_job:
+        type: string
+        required: false
+    secrets:
+      SLACK_WEBHOOK_URL:
+        required: false
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      # Use only the runner's Node.js. Never check out release code or install
+      # dependencies in the job that receives the webhook.
+      - name: Send release to Slack
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          VERSION: ${{ inputs.version }}
+          FAILED_JOB: ${{ inputs.failed_job }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          node --input-type=module <<'JS'
+          const { VERSION: version, SLACK_WEBHOOK_URL: webhook, GITHUB_REPOSITORY, GITHUB_RUN_ID } = process.env;
+          const failedJob = process.env.FAILED_JOB;
+          if (!webhook?.startsWith('https://hooks.slack.com/services/')) {
+            console.log('::warning::Missing or invalid Slack webhook. Skipping notification.');
+            process.exit(0);
+          }
+
+          const repo = 'https://github.com/' + GITHUB_REPOSITORY;
+          const lines = [];
+          const links = [];
+          if (failedJob) {
+            const alpha = ['cut_alpha', 'test_alpha', 'publish_alpha'].includes(failedJob);
+            if (!alpha && !['prepare', 'publish_npm', 'publish'].includes(failedJob)) {
+              console.log('::warning::Unexpected release job. Skipping Slack notification.');
+              process.exit(0);
+            }
+            lines.push(`❌ *Desktop Commander MCP — ${alpha ? 'Alpha' : 'Production'} Release Failed*`);
+            lines.push('Failed job: `' + failedJob + '`');
+          } else {
+            if (!/^\d+\.\d+\.\d+(-alpha\.\d+)?$/.test(version)) {
+              console.log('::warning::Unexpected release version. Skipping Slack notification.');
+              process.exit(0);
+            }
+            const alpha = version.includes('-alpha.');
+            lines.push(alpha
+              ? '🟡 *Desktop Commander MCP — Alpha Released*'
+              : '🚀 *Desktop Commander MCP — Production Released*');
+            lines.push('Version: `' + version + '`');
+            links.push(`<https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/${version}|View npm package>`);
+            if (!alpha) links.push(`<${repo}/releases/tag/v${version}|Release notes>`);
+          }
+          links.push(`<${repo}/actions/runs/${GITHUB_RUN_ID}|View workflow>`);
+          const text = [...lines, links.join(' · ')].join('\n');
+
+          try {
+            const response = await fetch(webhook, {
+              method: 'POST',
+              redirect: 'error',
+              // Stop after 10 seconds so a stalled request can log a warning before the step times out.
+              signal: AbortSignal.timeout(10_000),
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, unfurl_links: false, unfurl_media: false }),
+            });
+            if (!response.ok || (await response.text()).trim() !== 'ok') {
+              console.log('::warning::Slack did not confirm delivery of the release notification.');
+            }
+          } catch {
+            // Network errors can include the secret URL in public Actions logs.
+            console.log('::warning::Could not send the release notification to Slack.');
+          }
+          JS

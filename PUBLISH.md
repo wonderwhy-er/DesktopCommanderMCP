@@ -1,7 +1,8 @@
 # Release Guide for Desktop Commander MCP
 
-Releases are published by CI (`.github/workflows/release.yml`). A release goes to
-**four places from one trigger**:
+[Alpha releases](#alpha-releases) use [release-alpha.yml](.github/workflows/release-alpha.yml)
+to publish only to npm. Stable releases use [release.yml](.github/workflows/release.yml)
+to reach four places.
 
 1. **npm** — `@wonderwhy-er/desktop-commander`
 2. **GitHub release** — with the `desktop-commander-<version>.mcpb` asset attached
@@ -9,14 +10,15 @@ Releases are published by CI (`.github/workflows/release.yml`). A release goes t
    directory pipeline; actual ingestion depends on Anthropic and must be verified
 4. **MCP Registry** — `io.github.wonderwhy-er/desktop-commander`
 
-**Who can release:** anyone with write (push) access to this repository. Both the
-tag push and the Actions "Run workflow" button require write permission. No npm
-login, no mcp-publisher, no personal auth, no secrets anywhere — CI publishes
-to npm via OIDC trusted publishing and to the MCP Registry via GitHub OIDC.
+Anyone with write access can push a release tag or use the Actions "Run workflow"
+button. CI uses OIDC to publish to npm and the MCP Registry. Neither target needs
+a stored publishing token.
 
 ---
 
 ## Normal release (terminal)
+
+Start on `main` or `production` with a clean working tree.
 
 ```bash
 npm run release          # patch  (0.2.47 → 0.2.48)
@@ -29,31 +31,32 @@ The script shows the full plan and asks for one confirmation:
 
 ```
 Release plan:
-  1. Run tests (local, nothing changed yet)
+  1. Build project (local, nothing changed yet)
   2. Bump version 0.2.47 → 0.2.48 and commit
   3. Push main + tag v0.2.48 to origin — this starts the CI release:
-     build MCPB → publish npm → GitHub release with .mcpb asset
-     (picked up by the Claude directory) → publish MCP Registry
+     Run npm test on GitHub → build MCPB → publish npm
+     → GitHub release with .mcpb asset → publish MCP Registry
 
 Release v0.2.48 now? [y/N]
 ```
 
-After you confirm: tests run locally, the version is bumped and committed, and
-the tag push hands off to CI. Watch the run at
-https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml
+After confirmation, the script builds locally, commits the version bump and
+pushes the current branch and the tag together. [Release](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release.yml)
+runs `npm test` on the tagged commit before building the MCPB and publishing.
+If tests fail, the commit and tag stay on GitHub. Retrying by tag runs the tests again.
 
-Requirements: on `main`, clean working tree, tests passing. `--yes` skips the
-prompt. `npm run release -- --skip-tests` dispatches CI with the test-suite
-skip checkbox set; CI still builds and verifies the MCPB before publishing.
+`--yes` skips the prompt. `--skip-tests` and partial releases run in CI
+on the GitHub copy of the current branch. Push the branch and its updated
+workflow first. CI still builds and verifies the MCPB when tests are skipped.
 
 ## Normal release (GitHub UI — no local setup at all)
 
-1. Actions → **Release** → **Run workflow** (from `main`)
+1. Actions → **Release** → **Run workflow** → select `main` or `production`
 2. Pick `bump` = patch / minor / major
 3. Optionally select **Skip tests** if the candidate has already passed testing
 4. Run
 
-By default CI runs the full tests, bumps the version, commits and tags `main`,
+By default CI runs the full tests, bumps the version, commits and tags the selected branch,
 then publishes everywhere. **Skip tests** bypasses only the full test suite;
 dependency installation, MCPB build, version consistency and bundle validation
 remain mandatory. Skipped tests are recorded as a warning in the workflow log.
@@ -119,27 +122,73 @@ gh release delete test-vX.Y.Z --yes
 git push origin :refs/tags/test-vX.Y.Z && git tag -d test-vX.Y.Z
 ```
 
+## Stable release timing
+
+After the npm job, GitHub waits seven minutes before assigning the next runner.
+This requires the environment timer in [one-time setup](#one-time-setup-repository-admin).
+It applies whenever the `publish` job runs, including retries and rehearsals.
+The npm job uses GitHub's default timeout. The ten-minute limit applies only
+to the subsequent `publish` job.
+
+After the GitHub release, CI tries to publish to the MCP Registry immediately.
+It retries failed publishes every 15 seconds for up to five minutes. If the
+registry never confirms publication, the job fails and Slack reports the error.
+A successful publish still needs to pass registry verification.
+
 ## When a release fails mid-way
 
 Click **"Re-run failed jobs"** on the failed Actions run. Publish steps are
 idempotent (already-published targets are skipped), so the re-run finishes only
-what's missing. If the failure needed a workflow fix, land the fix on `main`
-first and use `--tag=vX.Y.Z` / the UI `tag` field instead — dispatch runs
-`main`'s copy of the workflow.
+what's missing. For a stable release that needs a workflow fix, land the fix on
+`main` first and use `--tag=vX.Y.Z` or the UI `tag` field to run the updated workflow.
 
 ## Alpha releases
 
+Before the first alpha, check the [npm setup](#one-time-setup-repository-admin)
+for `release-alpha.yml`. Both entry points start the next patch at `-alpha.0`
+or increment the current alpha number.
+
+### GitHub Actions
+
+1. Open [Release Alpha](https://github.com/wonderwhy-er/DesktopCommanderMCP/actions/workflows/release-alpha.yml)
+   and click **Run workflow**.
+2. Select the branch to update (normally `main`). Leave **Skip tests** unchecked
+   unless you have already verified the build.
+3. Click **Run workflow**. The runner builds the project, commits the version
+   bump on the selected branch and pushes the branch and its
+   `alpha-v.X.Y.Z-alpha.N` tag together. The same run tests and publishes that commit.
+
+### Terminal
+
+Start from a clean branch that contains the workflow. The command pushes
+the current branch, including any local commits, and its new tag to `origin`.
+
 ```bash
-npm run release:alpha    # 0.2.47 → 0.2.48-alpha.0 → npm only, under the alpha dist-tag
+npm run release:alpha -- --dry-run  # preview the branch, version and tag
+npm run release:alpha               # 0.3.6 → 0.3.7-alpha.0 → 0.3.7-alpha.1
 ```
 
-Alphas are the one flow that still publishes from your machine (needs
-`npm login`). No git tag, no CI, no GitHub release, no registry — CI
-intentionally refuses publishing pre-release tags. After alpha testing,
-choose `bump=patch` in the GitHub Actions release workflow to promote
-`0.3.2-alpha.N` directly to stable `0.3.2`.
+After confirmation, the script builds locally, updates the version files,
+commits them and pushes the branch and tag together to start Release Alpha.
 
-Install an alpha with: `npm install -g @wonderwhy-er/desktop-commander@alpha`
+For an already tested build, `npm run release:alpha -- --skip-tests` adds
+`Skip-Alpha-Tests: true` to that release commit. GitHub skips the tests
+for that commit and still checks the version files.
+
+### Tests and publication
+
+Both entry points check the tag and version files, then run `npm test` on
+GitHub by default. If tests fail, the tag stays on GitHub and publishing stops.
+Use **Re-run failed jobs** to retry the same version. **Run workflow** starts
+a new release.
+
+The publish job builds from a fresh checkout and runs `npm publish --tag alpha`.
+The `latest` tag, stable MCPB manifest, GitHub releases and MCP Registry stay unchanged.
+On retry, the job skips an existing npm version only if its commit matches the tag.
+
+Install with `npm install -g @wonderwhy-er/desktop-commander@alpha`.
+Once `main` or `production` contains the tested alpha, a patch release promotes
+`0.3.7-alpha.N` directly to `0.3.7`.
 
 ## Repository-root MCPB manifest (discovery experiment)
 
@@ -178,11 +227,30 @@ the Claude directory (the scanner reads the `.mcpb` asset, not the notes).
 
 ---
 
+## Release notifications
+
+The [Slack workflow](.github/workflows/notify-release.yml) runs from `main`
+after a new alpha reaches npm or a full stable release finishes on npm, GitHub
+and the MCP Registry. Partial releases and attempts that published nothing new
+skip the success message. This includes a retry that only verifies an earlier
+publication after a timeout.
+
+If a release job fails, Slack gets the job name and a link to the run, even
+when tests fail before a version is known. A failed attempt can still have
+published to some targets. Rehearsals and cancelled runs stay silent. A Slack
+delivery failure logs a warning without changing the release result.
+
+Only the notification step receives the webhook. Its job runs without a checkout
+or installed project dependencies. The webhook determines the destination
+channel. Keep its URL out of source files, workflow inputs and logs.
+
 ## One-time setup (repository admin)
 
 | What | Where | Why |
 |---|---|---|
-| npm trusted publisher | npmjs.com → `@wonderwhy-er/desktop-commander` → Settings → Trusted Publisher | GitHub Actions: user `wonderwhy-er`, repo `DesktopCommanderMCP`, workflow `release.yml`, environment empty. No token, no secret — CI publishes via OIDC with automatic provenance. Configured by any package owner. |
+| Seven-minute pause | Settings → Environments → `release-after-npm` | Set **Wait timer** to **7 minutes**. Without this setting, GitHub starts the publish job immediately. |
+| Slack notifications | Settings → Secrets and variables → Actions → `SLACK_WEBHOOK_URL` | Store the incoming webhook for the release channel as a repository secret. Publishing also works without it. |
+| npm trusted publishers | npmjs.com → `@wonderwhy-er/desktop-commander` → Settings → Trusted publishing | Keep `release.yml` for stable releases. Add `release-alpha.yml` as a [second trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions in `wonderwhy-er/DesktopCommanderMCP`. Leave the environment empty and allow `npm publish`. |
 | MCP Registry auth | nothing to set up | CI uses `mcp-publisher login github-oidc`; the registry grants `io.github.wonderwhy-er/*` to workflows running in this repo automatically. |
 | Claude directory channel | email to our Anthropic contact | one-time registration: repo `wonderwhy-er/DesktopCommanderMCP`, tag pattern `v*`, asset pattern `desktop-commander-*.mcpb`, maintainer contact. After this, every release is ingested automatically. |
 
@@ -190,7 +258,7 @@ the Claude directory (the scanner reads the `.mcpb` asset, not the notes).
 
 | Step | Normal (terminal) | UI / dispatch |
 |---|---|---|
-| Tests | locally, before anything changes | in CI, before the bump |
+| Tests | in CI, on the pushed tag | in CI, before the bump or on the selected stable tag |
 | Version bump + commit + tag | locally by the script | in CI by the workflow |
 | MCPB build, npm, GitHub release, registry | CI | CI |
 
@@ -209,15 +277,16 @@ refuses to publish if the tag and those files disagree.
 
 ## Troubleshooting
 
-- **npm publish failed in CI**: check the trusted-publisher config on
-  npmjs.com still matches (repo `DesktopCommanderMCP`, workflow
-  `release.yml`, environment empty); re-run failed jobs.
+- **npm publish failed in CI**: check that npm trusts the exact workflow filename
+  (`release-alpha.yml` for alpha or `release.yml` for stable) and allows direct
+  publishing. Re-run failed jobs after correcting the settings.
 - **Registry publish failed with 401/audience error**: the mcp-publisher binary
   or registry API changed; check the workflow's install step, re-run.
 - **"Version mismatch" in CI**: the tag doesn't match `package.json`/
   `server.json` — the tag was cut by hand. Delete the tag, use the script.
-- **Tag exists but no workflow ran**: the tagged commit predates
-  `release.yml` on that ref, or the tag doesn't match `v*`. Use
-  `npm run release -- --tag=vX.Y.Z` to release it via dispatch.
+- **Tag exists but no workflow ran**: a manual release continues in the same
+  run after pushing its tag. For a local push, check the workflow on the tagged commit.
+  `release-alpha.yml` handles `alpha-v.*`. `release.yml` handles `v*` and `test-v*`.
+  For stable releases, use `npm run release -- --tag=vX.Y.Z` to retry via dispatch.
 - **Same-version re-release**: npm and the registry both refuse duplicate
   versions — that's what makes re-runs safe. To ship a fix, bump again.

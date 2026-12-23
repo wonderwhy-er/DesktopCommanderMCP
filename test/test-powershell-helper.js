@@ -8,7 +8,8 @@
  *     next check after HELPER_TIMEOUT_MS (5 seconds), and is stopped
  *   - a stand-in helper that never answers fails its first check after
  *     HELPER_START_TIMEOUT_MS (15 seconds, PowerShell's start included), and
- *     is stopped
+ *     keeps starting for the next checks
+ *   (test-powershell-late-start.js covers a late start with short limits)
  *
  * The first two need Windows PowerShell or PowerShell 7 and are skipped
  * without them. The last two measure time (they wait 5 and 15 seconds).
@@ -40,8 +41,11 @@ process.stdin.on('data', (chunk) => {
   process.stdout.write(JSON.stringify({ id, token, commands: [], functions: [] }) + '\\n');
 });`;
 
-/** Reads with `helper`, expects it to fail with `message` after `limitMs`, and the helper's process to be stopped */
-async function expectTimeout(helper, limitMs, message) {
+/**
+ * Reads with `helper`, expects it to fail with `message` after `limitMs`, and the helper's process to be stopped,
+ * or still running when `stopped` is false
+ */
+async function expectTimeout(helper, limitMs, message, stopped = true) {
   const started = Date.now();
   await assert.rejects(helper.read('Get-Date'), (error) => {
     assert.strictEqual(error.message, message);
@@ -50,7 +54,8 @@ async function expectTimeout(helper, limitMs, message) {
   const waited = Date.now() - started;
   assert.ok(waited >= limitMs - EARLY_SLACK_MS, `failed only after the time limit (${waited} ms)`);
   assert.ok(waited < limitMs + TIMING_SLACK_MS, `failed soon after the time limit (${waited} ms)`);
-  assert.strictEqual(helper.pid, undefined, 'the stand-in that stopped answering is stopped');
+  if (stopped) assert.strictEqual(helper.pid, undefined, 'the stand-in that stopped answering is stopped');
+  else assert.notStrictEqual(helper.pid, undefined, 'the stand-in still starting keeps running');
   console.log(`✓ the check failed after ${waited} ms with "${message}"`);
 }
 
@@ -102,9 +107,10 @@ export default async function runTests() {
   assert.deepStrictEqual(first, { commands: [], functions: [] }, 'the stand-in answers its first request');
   await expectTimeout(answersOnce, HELPER_TIMEOUT_MS, 'PowerShell did not answer in 5 seconds');
 
-  console.log('Test 4: a helper that never answers fails its first check after 15 seconds, its start included');
+  console.log('Test 4: a helper that never answers fails its first check after 15 seconds and keeps starting');
   const neverAnswers = new PowerShellHelper(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)']);
-  await expectTimeout(neverAnswers, HELPER_START_TIMEOUT_MS, 'PowerShell did not answer in 15 seconds');
+  await expectTimeout(neverAnswers, HELPER_START_TIMEOUT_MS, 'PowerShell did not answer in 15 seconds', false);
+  neverAnswers.stop();
 
   return true;
 }

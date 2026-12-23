@@ -1,19 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { captureTransport } from '../utils/capture.js';
-import type { BroadcastDoorbell } from './remote-channel.js';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const PROCESS_ID = randomUUID();
+const OUTCOMES = [
+    'selected', 'observed', 'started',
+    'mqtt', 'broadcast', 'recovery',
+    'success', 'tool_error', 'exception', 'timeout',
+] as const;
+
+export type TransportOutcome = typeof OUTCOMES[number];
 
 type TransportObservation = {
     stage: string;
     callId: string;
-    payload?: BroadcastDoorbell;
+    payload?: { call_id: string; device_id: string; user_id?: string };
     deviceId: string | null | undefined;
     userId: string | undefined;
     transport?: 'broadcast' | 'mqtt';
-    outcome?: 'success' | 'failed';
-    timestampUtc?: string;
+    outcome?: TransportOutcome;
     toolName?: string;
     operation?: string;
     operationId?: string;
@@ -24,7 +29,7 @@ type TransportObservation = {
 /** Record a device transport checkpoint without affecting command handling. */
 export function observeTransport(input: TransportObservation) {
     try {
-        const timestamp_utc = input.timestampUtc ?? new Date().toISOString();
+        const timestamp_utc = new Date().toISOString();
         const { callId, deviceId, userId, payload } = input;
         if (typeof input.stage !== 'string' || !input.stage) return null;
         if (typeof callId !== 'string' || !ID.test(callId) ||
@@ -40,7 +45,7 @@ export function observeTransport(input: TransportObservation) {
             device_id: deviceId,
             stage: input.stage,
             ...(input.transport === 'broadcast' || input.transport === 'mqtt' ? { transport: input.transport } : {}),
-            ...(input.outcome === 'success' || input.outcome === 'failed' ? { outcome: input.outcome } : {}),
+            ...(input.outcome && OUTCOMES.includes(input.outcome) ? { outcome: input.outcome } : {}),
             ...(input.stage === 'received_from_backend' && input.transport === 'broadcast' ? {
                 notification_id: `${callId}:broadcast:1`, attempt_number: 1,
             } : {}),

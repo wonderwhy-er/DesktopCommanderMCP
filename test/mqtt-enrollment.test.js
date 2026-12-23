@@ -15,7 +15,7 @@ const { enrollMqttDevice } = await import('../dist/remote-device/mqtt/mqtt-enrol
 const { getRemoteDeviceConfigDirectory } = await import('../dist/remote-device/remote-utils.js');
 const { RemoteChannel } = await import('../dist/remote-device/remote-channel.js');
 const { rolloutManager } = await import('../dist/remote-device/rollouts.js');
-rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true });
+rolloutManager.update({ DEVICE_MQTT_V2_TRANSPORT_ENABLED: true });
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const DEVICE_ID = '22222222-2222-4222-8222-222222222222';
 const SKIPPED_REVOCATION_DEBUG = '[MQTT] Previous credentials cannot be identified on this backend; continuing with fresh enrollment. The old certificate may remain active.';

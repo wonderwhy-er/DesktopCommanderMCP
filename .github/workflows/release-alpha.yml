@@ -1,0 +1,167 @@
+# Run workflow cuts an alpha on the selected branch. The CLI pushes the same
+# tag from a local checkout. Both paths test and publish the release commit.
+# Configure release-alpha.yml as a separate npm trusted publisher (see PUBLISH.md).
+name: Release Alpha
+
+on:
+  push:
+    tags: ['alpha-v.*']
+  workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: 'Skip tests for a previously verified build (still build and check versions)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-alpha-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # A tag pushed with GITHUB_TOKEN does not trigger another workflow. Continue
+  # this run with the new commit instead of the original dispatch SHA.
+  cut_alpha:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.cut.outputs.tag }}
+      sha: ${{ steps.cut.outputs.sha }}
+    steps:
+      - name: Require a branch
+        run: |
+          if [ "$GITHUB_REF_TYPE" != branch ]; then
+            echo "::error::Select a branch to create an alpha release"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+      - &setup_node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22  # Match the npm publish job in release.yml.
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Build, bump, commit and push the alpha tag
+        id: cut
+        env:
+          SKIP_TESTS: ${{ inputs.skip_tests }}
+        run: bash .github/scripts/cut-alpha.sh
+
+  test_alpha:
+    needs: cut_alpha
+    if: >-
+      ${{ !cancelled() && !github.event.deleted &&
+          (github.event_name == 'push' || needs.cut_alpha.result == 'success') }}
+    runs-on: ubuntu-24.04  # Match the production Release test runner.
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      sha: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cut_alpha.outputs.sha || github.sha }}
+          persist-credentials: false
+      - *setup_node
+
+      - name: Verify alpha tag and version files
+        id: verify
+        env:
+          TAG: ${{ needs.cut_alpha.outputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          ALPHA_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$'
+          if [[ ! "$VERSION" =~ $ALPHA_PATTERN || "$TAG" != "alpha-v.$VERSION" ]]; then
+            echo "Expected alpha-v.X.Y.Z-alpha.N matching package.json=$VERSION, got $TAG"
+            exit 1
+          fi
+          node scripts/sync-version.js
+          git diff --exit-code -- package-lock.json server.json src/version.ts
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests
+        env: &install_env
+          PUPPETEER_SKIP_DOWNLOAD: '1'
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # Both the local CLI and the manual cut record --skip-tests on the release commit.
+          if [ "$(git log -1 --format='%(trailers:key=Skip-Alpha-Tests,valueonly)')" = true ]; then
+            echo "::warning::Skipping alpha tests by explicit request. The package will still be built."
+            exit 0
+          fi
+          npm ci
+          npm test
+
+  publish_alpha:
+    needs: test_alpha
+    if: ${{ !cancelled() && needs.test_alpha.result == 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      published_attempt: ${{ steps.npm.outputs.published_attempt }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.test_alpha.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.test_alpha.outputs.sha }}
+          persist-credentials: false
+      - *setup_node
+
+      - name: Install dependencies and build
+        env: *install_env
+        run: npm ci
+
+      - name: Upgrade npm for OIDC trusted publishing
+        run: npm install -g npm@latest && npm --version
+
+      - name: Publish alpha to npm
+        id: npm
+        run: |
+          if PUBLISHED_SHA=$(npm view "@wonderwhy-er/desktop-commander@$VERSION" gitHead 2>/dev/null); then
+            if [ "$PUBLISHED_SHA" != "$(git rev-parse HEAD)" ]; then
+              echo "npm already has $VERSION from another or unknown commit"
+              exit 1
+            fi
+            echo "This commit is already published as $VERSION"
+          else
+            npm publish --tag alpha
+            echo "published_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          fi
+          URL="https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/$VERSION"
+          echo "- npm alpha: $URL" >> "$GITHUB_STEP_SUMMARY"
+
+  notify:
+    needs: [test_alpha, publish_alpha]
+    if: >-
+      ${{ !cancelled() && needs.publish_alpha.result == 'success' &&
+          github.repository == 'wonderwhy-er/DesktopCommanderMCP' &&
+          needs.publish_alpha.outputs.published_attempt == github.run_attempt }}
+    permissions: {}
+    uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
+    with:
+      version: ${{ needs.test_alpha.outputs.version }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  notify_failure:
+    needs: [cut_alpha, test_alpha, publish_alpha]
+    if: >-
+      failure() && !cancelled() && !github.event.deleted &&
+      github.repository == 'wonderwhy-er/DesktopCommanderMCP'
+    permissions: {}
+    uses: wonderwhy-er/DesktopCommanderMCP/.github/workflows/notify-release.yml@main
+    with:
+      failed_job: >-
+        ${{ needs.cut_alpha.result == 'failure' && 'cut_alpha' ||
+            needs.test_alpha.result == 'failure' && 'test_alpha' || 'publish_alpha' }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

@@ -32,8 +32,13 @@
  *   node test/test-remote-device-ready-requires-channel.js
  */
 import assert from 'node:assert';
+import { mock } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { MCPDevice } from '../dist/remote-device/device.js';
 import { ChannelUnreachableError, RemoteChannel } from '../dist/remote-device/remote-channel.js';
 import { exitProcess } from '../dist/utils/exit-process.js';
+import { VERSION } from '../dist/version.js';
 
 process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
 
@@ -231,6 +236,36 @@ async function test(name, fn) {
         err(`FAIL  ${name}\n     ${error.message}`);
     }
 }
+
+await test('startup lists local tools once before the device comes online', async () => {
+    const device = new MCPDevice();
+    const { rc, client } = makeRemoteChannel(true);
+    device.remoteChannel = rc;
+    rc.setLocalExecutorProbe(() => device.desktop.ready);
+    device.desktop.resolveMcpConfig = async () => ({
+        command: process.execPath,
+        args: [fileURLToPath(new URL('./fixtures/dying-mcp-server.js', import.meta.url))]
+    });
+    device.fetchSupabaseConfig = async () => ({});
+    device.deviceId = DEVICE_ID;
+    device.loadPersistedConfig = async () => ({ user: USER });
+    device.savePersistedConfig = async () => {};
+    rc.initialize = () => {};
+    rc.setSession = async () => ({ error: null });
+    rc.getAccessToken = async () => null;
+    rc.setOffline = async () => {}; // Skip the separate shutdown process that writes to Supabase.
+
+    const listTools = mock.method(Client.prototype, 'listTools');
+    try {
+        await device.start();
+        assert.equal(client.statusWrites.at(-1), 'online');
+        assert.strictEqual(client.writes[0].capabilities.app_version, VERSION);
+        assert.strictEqual(listTools.mock.callCount(), 1);
+    } finally {
+        listTools.mock.restore();
+        await device.shutdown();
+    }
+});
 
 // Control. The two cases below both demand that registration refuse to succeed,
 // and a fix that simply made registerDevice() always fail would satisfy them

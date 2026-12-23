@@ -11,6 +11,7 @@
 import assert from 'node:assert';
 import { RemoteChannel } from '../dist/remote-device/remote-channel.js';
 import { runIfMain } from './helpers/run-if-main.js';
+import { matchesClaimRoute } from './helpers/remote-calls-table.js';
 
 process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
 
@@ -21,7 +22,9 @@ function makeClient(rows) {
   const calls = [];
 
   function matches(row, filters, gtFilters) {
+    if (!matchesClaimRoute(row, filters)) return false;
     for (const [key, value] of Object.entries(filters)) {
+      if (key === 'or' || key === 'metadata->>execute_via_mqtt') continue;
       if (row[key] !== value) return false;
     }
     for (const [key, value] of Object.entries(gtFilters)) {
@@ -87,6 +90,10 @@ function makeClient(rows) {
         filters[key] = value;
         return builder;
       },
+      or(expression) {
+        filters.or = expression;
+        return builder;
+      },
       gt(key, value) {
         gtFilters[key] = value;
         return builder;
@@ -134,7 +141,7 @@ const baseRow = (id, overrides = {}) => ({
   status: 'pending',
   tool_name: 'ping',
   tool_args: {},
-  metadata: {},
+  metadata: { execute_via_mqtt: false },
   created_at: iso(-5_000),
   timeout_at: iso(60_000),
   ...overrides,
@@ -143,13 +150,13 @@ const baseRow = (id, overrides = {}) => ({
 async function runTests() {
   {
     const rows = [
-      baseRow('mqtt', { metadata: { transport: 'mqtt_v1' } }),
-      baseRow('broadcast', { metadata: { transport: 'broadcast_v1' } }),
-      baseRow('legacy'),
+      baseRow('mqtt', { metadata: { execute_via_mqtt: true } }),
+      baseRow('broadcast'),
+      baseRow('missing-route', { metadata: {} }),
     ];
     const { rc, delivered } = makeRemoteChannel(rows);
     await rc.recoverPendingCalls();
-    assert.deepEqual(delivered.map(payload => payload.new.id), ['mqtt', 'broadcast', 'legacy'],
+    assert.deepEqual(delivered.map(payload => payload.new.id), ['mqtt', 'broadcast', 'missing-route'],
       'recovery claims eligible calls regardless of transport metadata');
     assert(rows.every(row => row.status === 'executing'));
     rc.mqttReady = true;
@@ -181,7 +188,7 @@ async function runTests() {
   }
 
   {
-    const rows = [baseRow('expires-before-claim', { timeout_at: iso(-1) })];
+    const rows = [baseRow('expires-before-claim', { metadata: {}, timeout_at: iso(-1) })];
     const { rc, delivered } = makeRemoteChannel(rows);
 
     await rc.onDoorbell({ call_id: 'expires-before-claim', device_id: DEVICE_ID });
@@ -214,11 +221,6 @@ async function runTests() {
     const claims = client.calls.filter((call) => call.mode === 'update');
     assert(claims.every((call) => call.gtFilters.timeout_at === 'now'),
       'each atomic claim must use the literal PostgreSQL timestamp now');
-
-    // The legacy direct claim path must also use the same database-time guard.
-    assert.equal(await rc.markCallExecuting('already-expired'), false);
-    assert.equal(rows[1].status, 'pending');
-    assert.equal(client.calls.at(-1).gtFilters.timeout_at, 'now');
   }
 
   {

@@ -1,13 +1,12 @@
 #!/usr/bin/env node
-// Shadow startup and result failure isolation through production handlers, with no network calls.
+// Shadow startup, command routing, and receipt observations through production handlers.
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { makeChannel } from './helpers/remote-calls-table.js';
 for (const key of Object.keys(process.env)) if (key.startsWith('MQTT_')) delete process.env[key];
 process.env.DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1';
 const { RemoteChannel } = await import('../dist/remote-device/remote-channel.js');
 const { rolloutManager } = await import('../dist/remote-device/rollouts.js');
-rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true });
-const { MqttTransport } = await import('../dist/remote-device/mqtt/mqtt-transport.js');
+rolloutManager.update({ DEVICE_MQTT_V2_TRANSPORT_ENABLED: true });
 const { observeTransport } = await import('../dist/remote-device/transport-telemetry.js');
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 function fixture() {
@@ -119,57 +118,26 @@ for (const property of ['shuttingDown', 'sessionLost', 'authGeneration']) {
     assert.equal(writes, 0);
 }
 {
-    const f = fixture();
+    const f = makeChannel(RemoteChannel, ['call', 'next']);
     f.channel.mqttReady = true;
-    const deliveries = [];
-    f.channel.onDoorbell = async payload => { deliveries.push(payload); };
-    const payload = { call_id: 'call', device_id: 'device', user_id: 'owner' };
-    await f.channel.onMqttDoorbell(payload);
-    assert.deepEqual(deliveries, [], 'execution off: the MQTT doorbell is only observed');
-    await f.channel.onBroadcastDoorbell(payload);
-    assert.deepEqual(deliveries, [payload], 'execution off: Broadcast runs the call');
-    rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true, MQTT_ON_DEVICE_EXECUTION_ENABLED: true });
-    await f.channel.onBroadcastDoorbell(payload);
-    assert.deepEqual(deliveries, [payload], 'execution on: the Broadcast doorbell is only observed');
-    await f.channel.onMqttDoorbell(payload);
-    assert.deepEqual(deliveries, [payload, payload], 'execution on: the MQTT doorbell runs the call');
-    rolloutManager.update({ MQTT_TRANSPORT_ENABLED: true });
+    f.rows[0].metadata.execute_via_mqtt = false;
+    f.rows[1].metadata.execute_via_mqtt = true;
+    const broadcast = { call_id: 'call', device_id: 'device', tool_name: 'read_file' };
+    const mqtt = { call_id: 'call', device_id: 'device', user_id: 'owner', execute_via_mqtt: false };
+    await f.channel.onMqttDoorbell(mqtt);
+    assert.deepEqual(f.table.claimRequests, [], 'an unselected MQTT notification is only observed');
+    await f.channel.onBroadcastDoorbell(broadcast);
+    assert.deepEqual(f.delivered, ['call'], 'Broadcast runs the call');
+    await f.channel.onBroadcastDoorbell({ ...broadcast, call_id: 'next' });
+    assert.deepEqual(f.delivered, ['call'], 'Broadcast cannot take over a call routed to MQTT');
+    await f.channel.onMqttDoorbell({ ...mqtt, call_id: 'next', execute_via_mqtt: true });
+    assert.deepEqual(f.delivered, ['call', 'next'], 'MQTT runs the call');
     Object.assign(f.channel, { channel: { state: 'joined' }, channelReady: true, mqttReady: false });
     assert.equal(f.channel.isReachable(), true, 'MQTT readiness cannot withdraw healthy Broadcast');
-    const observation = observeTransport({ stage: 'received_from_backend', callId: payload.call_id, deviceId: 'device', userId: 'owner', transport: 'mqtt' });
+    const observation = observeTransport({ stage: 'received_from_backend', callId: mqtt.call_id, deviceId: 'device', userId: 'owner', transport: 'mqtt' });
     assert.equal('notification_id' in observation, false);
     assert.equal('attempt_number' in observation, false);
     assert.equal('monotonic_ms' in observation, false);
     assert.ok(Number.isFinite(Date.parse(observation.timestamp_utc)));
-    let attempts = 0;
-    let writes = 0;
-    let failWrite = false;
-    f.channel.client = { from: () => ({ update: () => ({ eq: async () => { writes++; return { error: failWrite ? { message: 'write failure' } : null }; } }) }) };
-    f.channel.sleep = async () => {};
-    f.channel.mqttReceiver = { publishResult: async (...args) => {
-        assert.equal(writes, 1, 'persist the terminal result before notifying the backend');
-        assert.deepEqual(args, ['result', 'origin']);
-        attempts++;
-        throw Error('publish failure');
-    } };
-    await f.channel.updateCallResult('result', 'completed', {}, null, 'origin');
-    await settle();
-    assert.equal(writes, 1);
-    assert.equal(attempts, 3, 'MQTT retry is bounded and cannot reject a durable result');
-    failWrite = true;
-    await f.channel.updateCallResult('failed-write', 'failed', null, 'failure', 'origin');
-    await settle();
-    assert.equal(attempts, 3, 'no notification before successful result persistence');
 }
-{
-    const transport = new MqttTransport({}, 'owner', 'device', async () => {}, async () => {});
-    let published;
-    transport.client = Object.assign(new EventEmitter(), {
-        connected: true,
-        publish(_topic, payload, _options, done) { published = JSON.parse(payload.toString()); done(); },
-    });
-    transport.ready = true;
-    await transport.publishResult('call', 'origin');
-    assert.deepEqual(published, { call_id: 'call' });
-}
-console.log('PASS MQTT shadow: observation-only packets, identifier-only results and retries, Broadcast readiness, startup, failure isolation and UTC observations');
+console.log('PASS MQTT shadow: command routing, Broadcast readiness, startup and UTC observations');
