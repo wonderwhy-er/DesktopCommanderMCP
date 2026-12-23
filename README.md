@@ -754,7 +754,7 @@ npm run logs:export -- --format json --output analysis.json
 npm run logs:clear
 ```
 
-For detailed documentation on these scripts, see [scripts/README.md](scripts/README.md).
+To see the available options for any of these scripts, pass `--help` through npm. For example, run `npm run logs:view -- --help`.
 
 ## Fuzzy Search Logs
 
