@@ -31,8 +31,7 @@ async function handle(callId, { toolError, saveThrows = false, toolResult = { co
         user: { id: 'user-1' },
         updateCallResult: async (id, status, result) => {
             mock.timers.tick(1); // Give each result write a distinct timestamp from the tool finishing.
-            writes.push(`${id}:${status}`);
-            if (status === 'completed') assert.deepEqual(result, toolResult);
+            writes.push({ id, status, result });
             if (status === 'completed' && saveThrows) throw new Error('the result write failed');
         },
     };
@@ -62,7 +61,7 @@ async function handle(callId, { toolError, saveThrows = false, toolResult = { co
     assert.equal(operation, 'call_tool');
     assert.doesNotMatch(JSON.stringify(terminalEvents), /private detail/);
     assert.equal(Date.parse(timestamp_utc), beforeWrite, 'tool completion must precede the result write that publishes it');
-    return { outcome, writes };
+    return { outcome, writes, toolResult };
 }
 
 const originalRequest = https.request;
@@ -91,8 +90,10 @@ try {
 
     const saveFails = await handle('call-save-fails', { saveThrows: true });
     assert.equal(saveFails.outcome, 'success');
-    assert.deepEqual(saveFails.writes, ['call-save-fails:completed'],
+    assert.deepEqual(saveFails.writes.map(({ id, status }) => `${id}:${status}`), ['call-save-fails:completed'],
         'after a successful tool execution, an uncertain result save must not overwrite it with failed');
+    assert.deepEqual(saveFails.writes[0].result, saveFails.toolResult,
+        'the completed result must be persisted unchanged even when the save later rejects');
 
     const toolFails = await handle('call-tool-fails', { toolError: new Error('timeout in private detail') });
     assert.equal(toolFails.outcome, 'exception');
@@ -112,11 +113,14 @@ try {
         toolResult: { isError: true, content: [{ type: 'text', text: 'file not found' }] },
     });
     assert.equal(errorReply.outcome, 'tool_error');
-    assert.deepEqual(errorReply.writes, ['call-error-reply:completed']);
+    assert.deepEqual(errorReply.writes.map(({ id, status }) => `${id}:${status}`), ['call-error-reply:completed']);
+    assert.deepEqual(errorReply.writes[0].result, errorReply.toolResult);
 
     const works = await handle('call-works');
     assert.equal(works.outcome, 'success');
-    assert.deepEqual(works.writes, ['call-works:completed']);
+    assert.deepEqual(works.writes.map(({ id, status }) => `${id}:${status}`), ['call-works:completed']);
+    assert.deepEqual(works.writes[0].result, works.toolResult,
+        'the successful-call assertion must inspect the recorded result after the handler returns');
 } finally {
     mock.timers.reset();
     https.request = originalRequest;
