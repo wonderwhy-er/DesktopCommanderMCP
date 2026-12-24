@@ -1560,12 +1560,18 @@ export class RemoteChannel {
             // deterministic PostgreSQL JSONB rejection. status=0, 5xx, and
             // unknown errors have an ambiguous commit outcome and must not
             // trigger another terminal PATCH.
-            if (httpStatus === 400 && error.code === '22P05' && result !== null && status !== 'failed') {
+            const deterministicRejection =
+                (httpStatus === 400 && error.code === '22P05') ||
+                httpStatus === 413; // Request Entity Too Large: the gateway rejected the body before commit.
+            if (deterministicRejection && result !== null && status !== 'failed') {
+                const fallbackMessage = httpStatus === 413
+                    ? 'Result too large to store'
+                    : 'Result could not be stored (PostgreSQL 22P05)';
                 const fallback = await this.updateCallResult(
                     callId,
                     'failed',
                     null,
-                    'Result could not be stored (PostgreSQL 22P05)',
+                    fallbackMessage,
                 );
                 return fallback === 'confirmed' ? 'rejection_reported' : fallback;
             }
