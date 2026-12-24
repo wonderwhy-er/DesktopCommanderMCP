@@ -440,6 +440,22 @@ await test('a persistence exception after successful execution does not write a 
   assert(failureReports === 0, 'persistence failure must not be reported as tool-execution failure');
 });
 
+await test('an unknown persistence outcome is not reported as tool failure', async () => {
+  const writes = [];
+  const { device, executed } = makeDevice();
+  let failureReports = 0;
+  device.remoteChannel.updateCallResult = async (id, status) => {
+    writes.push(`${id}:${status}`);
+    return 'unknown';
+  };
+  device.reportToolCallFailure = async () => { failureReports++; };
+  await device.handleNewToolCall(payloadFor('call-persistence-unknown'));
+  assert(executed.length === 1, 'tool must execute exactly once');
+  assert(writes.join(',') === 'call-persistence-unknown:completed',
+    `only the completed-result write may be attempted — got ${writes.join(',')}`);
+  assert(failureReports === 0, 'unknown persistence outcome must not be reported as tool-execution failure');
+});
+
 // --- 4. Heartbeat cadence ---------------------------------------------------
 // One cadence for every device: the server sweeps a row offline after 15 min
 // without a heartbeat, and the dashboard's dot trusts a row's 'online' only
