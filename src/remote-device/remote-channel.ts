@@ -1556,9 +1556,9 @@ export class RemoteChannel {
                 httpStatus,
             }).catch(() => {});
 
-            // Keep the historical text-only receipt only for the known,
-            // deterministic PostgreSQL JSONB rejection. status=0, 5xx, and
-            // unknown errors have an ambiguous commit outcome and must not
+            // Use a text-only receipt only for known deterministic rejections:
+            // PostgreSQL JSONB (400/22P05) and body-too-large (413). status=0,
+            // 5xx, and other errors have ambiguous commit outcomes and must not
             // trigger another terminal PATCH.
             const deterministicRejection =
                 (httpStatus === 400 && error.code === '22P05') ||
