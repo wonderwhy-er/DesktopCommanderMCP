@@ -91,8 +91,8 @@ try {
 
     const saveFails = await handle('call-save-fails', { saveThrows: true });
     assert.equal(saveFails.outcome, 'success');
-    assert.deepEqual(saveFails.writes, ['call-save-fails:completed', 'call-save-fails:failed'],
-        'after the result save failed, the "failed" row should still be written');
+    assert.deepEqual(saveFails.writes, ['call-save-fails:completed'],
+        'after a successful tool execution, an uncertain result save must not overwrite it with failed');
 
     const toolFails = await handle('call-tool-fails', { toolError: new Error('timeout in private detail') });
     assert.equal(toolFails.outcome, 'exception');
