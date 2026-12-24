@@ -167,7 +167,7 @@ try {
     channel.client = { from: () => ({ update: ({ status }, options) => ({ eq: async (_, id) => {
         assert.equal(options?.count, 'exact');
         writes.push([id, status]);
-        if (id === 'write-error') return { error: { message: 'private error text' }, count: null, status: 400 };
+        if (id === 'write-error') return { error: { code: 'private code text', message: 'private error text' }, count: null, status: 400 };
         if (id === 'fallback' && status === 'completed') {
             return { error: { code: '22P05', message: 'invalid JSONB input' }, count: null, status: 400 };
         }
@@ -194,7 +194,9 @@ try {
     assert.equal(writeErrorEvent.params.httpStatus, 400);
     assert.equal(writeErrorEvent.params.outcome, 'unknown');
     assert.equal('errorMessage' in writeErrorEvent.params, false);
+    assert.equal('errorCode' in writeErrorEvent.params, false);
     assert.equal(JSON.stringify(writeErrorEvent.params).includes('private error text'), false);
+    assert.equal(JSON.stringify(writeErrorEvent.params).includes('private code text'), false);
     assert.equal(JSON.stringify(writeErrorEvent.params).includes('fixture error'), false);
 
     // Caller-level persistence exceptions must not send arbitrary exception text
