@@ -17,6 +17,7 @@ const eventsOf = callId => sent.flatMap(body => body.events)
     .filter(event => event.params?.call_id === callId);
 
 async function handle(callId, { toolError, saveThrows = false, toolResult = { content: [{ type: 'text', text: 'ok' }] } } = {}) {
+    const expectedResult = structuredClone(toolResult);
     const writes = [];
     const beforeWrite = Date.now();
     const device = new MCPDevice();
@@ -31,8 +32,9 @@ async function handle(callId, { toolError, saveThrows = false, toolResult = { co
         user: { id: 'user-1' },
         updateCallResult: async (id, status, result) => {
             mock.timers.tick(1); // Give each result write a distinct timestamp from the tool finishing.
-            writes.push({ id, status, result });
+            writes.push({ id, status, result: structuredClone(result) });
             if (status === 'completed' && saveThrows) throw new Error('the result write failed');
+            return 'confirmed';
         },
     };
     await device.handleNewToolCall({
@@ -61,7 +63,7 @@ async function handle(callId, { toolError, saveThrows = false, toolResult = { co
     assert.equal(operation, 'call_tool');
     assert.doesNotMatch(JSON.stringify(terminalEvents), /private detail/);
     assert.equal(Date.parse(timestamp_utc), beforeWrite, 'tool completion must precede the result write that publishes it');
-    return { outcome, writes, toolResult };
+    return { outcome, writes, toolResult: expectedResult };
 }
 
 const originalRequest = https.request;
