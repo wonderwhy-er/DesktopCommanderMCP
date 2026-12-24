@@ -1550,7 +1550,7 @@ export class RemoteChannel {
                 errorMessage: error.message,
                 errorCode: error.code,
                 httpStatus,
-            });
+            }).catch(() => {});
 
             // Keep the historical text-only receipt only for the known,
             // deterministic PostgreSQL JSONB rejection. status=0, 5xx, and
