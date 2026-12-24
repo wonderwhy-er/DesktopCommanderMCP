@@ -187,6 +187,33 @@ try {
     await channel.updateCallResult('tool-error', 'completed', { isError: true });
     await channel.updateCallResult('failed-result', 'failed', null, 'private error text');
     await channel.updateCallResult('write-error', 'failed', null, 'fixture error');
+    await waitUntil(() => sent.some(body => body.events.some(event => event.name === 'remote_channel_update_call_result_error')),
+        3000, 'result-write error telemetry');
+    const writeErrorEvent = sent.flatMap(body => body.events)
+        .find(event => event.name === 'remote_channel_update_call_result_error');
+    assert.equal(writeErrorEvent.params.httpStatus, 400);
+    assert.equal(writeErrorEvent.params.outcome, 'unknown');
+    assert.equal('errorMessage' in writeErrorEvent.params, false);
+    assert.equal(JSON.stringify(writeErrorEvent.params).includes('private error text'), false);
+    assert.equal(JSON.stringify(writeErrorEvent.params).includes('fixture error'), false);
+
+    // Caller-level persistence exceptions must not send arbitrary exception text
+    // through telemetry either.
+    const originalUpdateCallResult = channel.updateCallResult.bind(channel);
+    channel.updateCallResult = async () => { throw new TypeError('private persistence details'); };
+    await device.handleNewToolCall({
+        claimed: true,
+        new: { id: 'caller-write-error', device_id: channel.deviceId, tool_name: 'ping', tool_args: {},
+            metadata: { transport: 'broadcast_v1', execute_via_mqtt: false, origin_instance: 'backend' } },
+    });
+    channel.updateCallResult = originalUpdateCallResult;
+    await waitUntil(() => sent.some(body => body.events.some(event => event.name === 'remote_device_tool_result_persistence_uncertain')),
+        3000, 'caller persistence uncertainty telemetry');
+    const callerErrorEvent = sent.flatMap(body => body.events)
+        .find(event => event.name === 'remote_device_tool_result_persistence_uncertain');
+    assert.equal(callerErrorEvent.params.outcome, 'unknown');
+    assert.equal('errorMessage' in callerErrorEvent.params, false);
+    assert.equal(JSON.stringify(callerErrorEvent.params).includes('private persistence details'), false);
     assert.equal(await channel.updateCallResult('missing', 'completed', {}), 'not_applied');
     assert.equal(await channel.updateCallResult('unconfirmed', 'completed', {}), 'unconfirmed');
     assert.equal(await channel.updateCallResult('fallback', 'completed', {}), 'rejection_reported');
@@ -223,6 +250,13 @@ try {
     } }) }) };
     assert.equal(await channel.updateCallResult('rejected-fetch', 'completed', { ok: true }), 'unknown');
     assert.deepEqual(rejectedWrites, ['completed']);
+    await waitUntil(() => sent.some(body => body.events.some(event => event.name === 'remote_channel_update_call_result_unknown')),
+        3000, 'ambiguous result-write telemetry');
+    const unknownWriteEvent = sent.flatMap(body => body.events)
+        .find(event => event.name === 'remote_channel_update_call_result_unknown');
+    assert.equal(unknownWriteEvent.params.outcome, 'unknown');
+    assert.equal('errorMessage' in unknownWriteEvent.params, false);
+    assert.equal(JSON.stringify(unknownWriteEvent.params).includes('fetch failed'), false);
 
     // A completed HTTP 5xx response is also ambiguous: the backend may have
     // committed before an intermediary failed the response.
