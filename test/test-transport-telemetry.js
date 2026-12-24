@@ -171,6 +171,9 @@ try {
         if (id === 'fallback' && status === 'completed') {
             return { error: { code: '22P05', message: 'invalid JSONB input' }, count: null, status: 400 };
         }
+        if (id === 'too-large' && status === 'completed') {
+            return { error: { message: 'private oversized payload details' }, count: null, status: 413 };
+        }
         if (id === 'missing') return { error: null, count: 0, status: 204 };
         if (id === 'unconfirmed') return { error: null, count: null, status: 204 };
         return { error: null, count: 1, status: 204 };
@@ -219,6 +222,7 @@ try {
     assert.equal(await channel.updateCallResult('missing', 'completed', {}), 'not_applied');
     assert.equal(await channel.updateCallResult('unconfirmed', 'completed', {}), 'unconfirmed');
     assert.equal(await channel.updateCallResult('fallback', 'completed', {}), 'rejection_reported');
+    assert.equal(await channel.updateCallResult('too-large', 'completed', { payload: 'large' }), 'rejection_reported');
     assert.deepEqual(writes, [
         ['broadcast', 'completed'],
         ['tool-error', 'completed'],
@@ -228,6 +232,8 @@ try {
         ['unconfirmed', 'completed'],
         ['fallback', 'completed'],
         ['fallback', 'failed'],
+        ['too-large', 'completed'],
+        ['too-large', 'failed'],
     ]);
 
     // A response can be lost after the server commits. The client must not
