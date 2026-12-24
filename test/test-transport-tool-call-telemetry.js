@@ -97,17 +97,22 @@ try {
 
     const toolFails = await handle('call-tool-fails', { toolError: new Error('timeout in private detail') });
     assert.equal(toolFails.outcome, 'exception');
-    assert.deepEqual(toolFails.writes, ['call-tool-fails:failed']);
+    assert.deepEqual(toolFails.writes.map(({ id, status }) => `${id}:${status}`), ['call-tool-fails:failed']);
+    assert.equal(toolFails.writes[0].result, null);
 
     const emptyError = await handle('empty-error', { toolError: null });
     assert.equal(emptyError.outcome, 'exception');
-    assert.deepEqual(emptyError.writes, ['empty-error:failed']);
+    assert.deepEqual(emptyError.writes.map(({ id, status }) => `${id}:${status}`), ['empty-error:failed']);
+    assert.equal(emptyError.writes[0].result, null);
 
     const sdkTimeout = await handle('sdk-timeout', { toolError: new McpError(ErrorCode.RequestTimeout, 'private detail') });
     assert.equal(sdkTimeout.outcome, 'timeout');
-    assert.deepEqual(sdkTimeout.writes, ['sdk-timeout:failed']);
+    assert.deepEqual(sdkTimeout.writes.map(({ id, status }) => `${id}:${status}`), ['sdk-timeout:failed']);
+    assert.equal(sdkTimeout.writes[0].result, null);
     const networkTimeout = await handle('network-timeout', { toolError: Object.assign(new Error('private detail'), { code: 'ETIMEDOUT' }) });
     assert.equal(networkTimeout.outcome, 'timeout');
+    assert.deepEqual(networkTimeout.writes.map(({ id, status }) => `${id}:${status}`), ['network-timeout:failed']);
+    assert.equal(networkTimeout.writes[0].result, null);
 
     const errorReply = await handle('call-error-reply', {
         toolResult: { isError: true, content: [{ type: 'text', text: 'file not found' }] },
