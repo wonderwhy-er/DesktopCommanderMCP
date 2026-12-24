@@ -1,7 +1,5 @@
 ---
 name: obsidian-vault
-version: 0.1.0
-audience: agent
 description: >-
   Organize Obsidian vaults with MOCs, wikilinks, frontmatter/properties,
   dashboards, orphan-note checks, and cleanup workflows. Use ONLY when the user
@@ -13,6 +11,9 @@ description: >-
   folders, deduplicating or renaming notes, and preparing the vault for AI use.
   Do NOT use this skill for generic note-taking, Markdown, or knowledge-base
   requests that don't mention Obsidian.
+metadata:
+  version: 0.1.0
+  audience: agent
 ---
 
 # Obsidian Vault Assistant

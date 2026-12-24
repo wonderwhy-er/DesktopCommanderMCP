@@ -1,7 +1,5 @@
 ---
 name: knowledge-base
-version: 0.1.0
-audience: agent
 description: >-
   Create and maintain a Markdown knowledge base that any AI agent can read,
   search, and update. Use when the user wants to start a knowledge base, add or
@@ -10,6 +8,9 @@ description: >-
   base. Triggers include "knowledge base", "KB", "notes for the agent", "index
   of notes", "second brain", "docs for AI context", "add a note", "update the
   KB".
+metadata:
+  version: 0.1.0
+  audience: agent
 ---
 
 # Knowledge Base (Markdown, agent-readable)

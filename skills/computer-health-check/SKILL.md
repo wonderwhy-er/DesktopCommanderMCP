@@ -1,7 +1,5 @@
 ---
 name: computer-health-check
-version: 0.1.0
-audience: agent
 description: >-
   Run a comprehensive, read-only health check on the user's computer and return a
   scored chat summary with prioritized, plain-English recommendations and safe cleanup
@@ -14,6 +12,9 @@ description: >-
   Works on macOS, Windows, and Linux. This is a Desktop Commander skill: it relies on a
   real local shell (start_process / interact_with_process) and is strictly read-only by
   default — it never needs sudo and only performs cleanups the user explicitly approves.
+metadata:
+  version: 0.1.0
+  audience: agent
 ---
 
 # Computer Health Check
