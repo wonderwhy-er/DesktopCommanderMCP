@@ -167,12 +167,13 @@ try {
     channel.client = { from: () => ({ update: ({ status }, options) => ({ eq: async (_, id) => {
         assert.equal(options?.count, 'exact');
         writes.push([id, status]);
-        if (id === 'write-error' || (id === 'fallback' && status === 'completed')) {
-            return { error: { message: 'private error text' }, count: null };
+        if (id === 'write-error') return { error: { message: 'private error text' }, count: null, status: 400 };
+        if (id === 'fallback' && status === 'completed') {
+            return { error: { code: '22P05', message: 'invalid JSONB input' }, count: null, status: 400 };
         }
-        if (id === 'missing') return { error: null, count: 0 };
-        if (id === 'unconfirmed') return { error: null, count: null };
-        return { error: null, count: 1 };
+        if (id === 'missing') return { error: null, count: 0, status: 204 };
+        if (id === 'unconfirmed') return { error: null, count: null, status: 204 };
+        return { error: null, count: 1, status: 204 };
     } }) }) };
     rolloutManager.update({ DEVICE_MQTT_V2_TRANSPORT_ENABLED: false });
     const device = new MCPDevice();
@@ -186,9 +187,9 @@ try {
     await channel.updateCallResult('tool-error', 'completed', { isError: true });
     await channel.updateCallResult('failed-result', 'failed', null, 'private error text');
     await channel.updateCallResult('write-error', 'failed', null, 'fixture error');
-    await channel.updateCallResult('missing', 'completed', {});
-    await channel.updateCallResult('unconfirmed', 'completed', {});
-    await channel.updateCallResult('fallback', 'completed', {});
+    assert.equal(await channel.updateCallResult('missing', 'completed', {}), 'not_applied');
+    assert.equal(await channel.updateCallResult('unconfirmed', 'completed', {}), 'unconfirmed');
+    assert.equal(await channel.updateCallResult('fallback', 'completed', {}), 'rejection_reported');
     assert.deepEqual(writes, [
         ['broadcast', 'completed'],
         ['tool-error', 'completed'],
@@ -199,6 +200,42 @@ try {
         ['fallback', 'completed'],
         ['fallback', 'failed'],
     ]);
+
+    // A response can be lost after the server commits. The client must not
+    // overwrite that successful result with a second terminal PATCH.
+    const ambiguousWrites = [];
+    let persistedStatus = 'executing';
+    channel.client = { from: () => ({ update: ({ status }, options) => ({ eq: async () => {
+        assert.equal(options?.count, 'exact');
+        ambiguousWrites.push(status);
+        persistedStatus = status;
+        return { error: { message: 'fetch failed' }, count: null, status: 0 };
+    } }) }) };
+    assert.equal(await channel.updateCallResult('lost-response', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(ambiguousWrites, ['completed']);
+    assert.equal(persistedStatus, 'completed');
+
+    // A rejected fetch promise is also ambiguous and must not trigger fallback.
+    const rejectedWrites = [];
+    channel.client = { from: () => ({ update: ({ status }) => ({ eq: async () => {
+        rejectedWrites.push(status);
+        throw new TypeError('fetch failed');
+    } }) }) };
+    assert.equal(await channel.updateCallResult('rejected-fetch', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(rejectedWrites, ['completed']);
+
+    // If the deterministic-rejection fallback itself loses its response,
+    // do not recurse or issue a third terminal write.
+    const fallbackWrites = [];
+    channel.client = { from: () => ({ update: ({ status }) => ({ eq: async () => {
+        fallbackWrites.push(status);
+        if (status === 'completed') {
+            return { error: { code: '22P05', message: 'invalid JSONB input' }, count: null, status: 400 };
+        }
+        return { error: { message: 'fetch failed' }, count: null, status: 0 };
+    } }) }) };
+    assert.equal(await channel.updateCallResult('fallback-lost', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(fallbackWrites, ['completed', 'failed']);
 
     // Wait for a later receipt because transport events are sent asynchronously.
     received('after-writes');
