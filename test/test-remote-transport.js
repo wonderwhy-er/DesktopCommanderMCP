@@ -424,6 +424,22 @@ await test('a completed call writes exactly one completed result row', async () 
   assert(writes.join(',') === 'call-result:completed', `expected one completed write — got ${writes.join(',')}`);
 });
 
+await test('a persistence exception after successful execution does not write a failed result', async () => {
+  const writes = [];
+  const { device, executed } = makeDevice();
+  let failureReports = 0;
+  device.remoteChannel.updateCallResult = async (id, status) => {
+    writes.push(`${id}:${status}`);
+    throw new TypeError('fetch failed');
+  };
+  device.reportToolCallFailure = async () => { failureReports++; };
+  await device.handleNewToolCall(payloadFor('call-persistence-uncertain'));
+  assert(executed.length === 1, 'tool must execute exactly once');
+  assert(writes.join(',') === 'call-persistence-uncertain:completed',
+    `only the completed-result write may be attempted — got ${writes.join(',')}`);
+  assert(failureReports === 0, 'persistence failure must not be reported as tool-execution failure');
+});
+
 // --- 4. Heartbeat cadence ---------------------------------------------------
 // One cadence for every device: the server sweeps a row offline after 15 min
 // without a heartbeat, and the dashboard's dot trusts a row's 'online' only
