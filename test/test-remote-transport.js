@@ -444,7 +444,7 @@ await test('a persistence exception after successful execution does not write a 
   } finally {
     console.error = originalConsoleError;
   }
-  assert.equal(persistenceLogs.join(' ').includes('private persistence details'), false,
+  assert(!persistenceLogs.join(' ').includes('private persistence details'),
     'raw persistence exception text must not be written to logs');
   assert(executed.length === 1, 'tool must execute exactly once');
   assert(writes.join(',') === 'call-persistence-uncertain:completed',
