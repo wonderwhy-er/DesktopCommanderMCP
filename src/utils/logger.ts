@@ -69,6 +69,13 @@ export const logger = {
  * NOTE: This should also be JSON-RPC format
  */
 export function logToStderr(level: LogLevel, message: string): void {
+  if (global.mcpTransport) {
+    global.mcpTransport.sendLog(level, message);
+    return;
+  }
+  if (level !== 'error' && level !== 'critical' && level !== 'alert' && level !== 'emergency') {
+    return;
+  }
   const notification = {
     jsonrpc: "2.0" as const,
     method: "notifications/message",
