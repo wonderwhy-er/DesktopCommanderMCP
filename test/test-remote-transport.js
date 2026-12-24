@@ -433,10 +433,19 @@ await test('a persistence exception after successful execution does not write a 
   let failureReports = 0;
   device.remoteChannel.updateCallResult = async (id, status) => {
     writes.push(`${id}:${status}`);
-    throw new TypeError('fetch failed');
+    throw new TypeError('private persistence details');
   };
   device.reportToolCallFailure = async () => { failureReports++; };
-  await device.handleNewToolCall(payloadFor('call-persistence-uncertain'));
+  const persistenceLogs = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => persistenceLogs.push(args.join(' '));
+  try {
+    await device.handleNewToolCall(payloadFor('call-persistence-uncertain'));
+  } finally {
+    console.error = originalConsoleError;
+  }
+  assert.equal(persistenceLogs.join(' ').includes('private persistence details'), false,
+    'raw persistence exception text must not be written to logs');
   assert(executed.length === 1, 'tool must execute exactly once');
   assert(writes.join(',') === 'call-persistence-uncertain:completed',
     `only the completed-result write may be attempted — got ${writes.join(',')}`);
