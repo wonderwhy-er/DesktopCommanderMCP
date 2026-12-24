@@ -170,10 +170,10 @@ try {
         writes.push([id, payload.status]);
         writePayloads.push({ id, payload: { ...payload } });
         if (id === 'write-error') return { error: { code: 'private code text', message: 'private error text' }, count: null, status: 400 };
-        if (id === 'fallback' && status === 'completed') {
+        if (id === 'fallback' && payload.status === 'completed') {
             return { error: { code: '22P05', message: 'invalid JSONB input' }, count: null, status: 400 };
         }
-        if (id === 'too-large' && status === 'completed') {
+        if (id === 'too-large' && payload.status === 'completed') {
             return { error: { message: 'private oversized payload details' }, count: null, status: 413 };
         }
         if (id === 'missing') return { error: null, count: 0, status: 204 };
