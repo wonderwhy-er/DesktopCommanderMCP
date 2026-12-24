@@ -1535,7 +1535,7 @@ export class RemoteChannel {
         } catch (writeError: any) {
             // The request may have committed before the response was lost.
             // Never issue a second terminal PATCH for an ambiguous outcome.
-            console.error('[DEBUG] Result write outcome unknown:', writeError?.message);
+            console.error('[DEBUG] Result write outcome unknown (transport failure).');
             await captureRemote('remote_channel_update_call_result_unknown', {
                 outcome: 'unknown',
                 errorCode: typeof writeError?.code === 'string' && /^[A-Z0-9_]{1,32}$/i.test(writeError.code)
@@ -1547,7 +1547,7 @@ export class RemoteChannel {
 
         const { error, count, status: httpStatus } = response;
         if (error) {
-            console.error('[DEBUG] Failed to update call result:', error.message, 'HTTP:', httpStatus);
+            console.error('[DEBUG] Failed to update call result; HTTP:', httpStatus);
             await captureRemote('remote_channel_update_call_result_error', {
                 outcome: 'unknown',
                 errorCode: typeof error.code === 'string' && /^[A-Z0-9_]{1,32}$/i.test(error.code)
