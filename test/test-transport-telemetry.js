@@ -164,9 +164,11 @@ try {
     }
 
     const writes = [];
-    channel.client = { from: () => ({ update: ({ status }, options) => ({ eq: async (_, id) => {
+    const writePayloads = [];
+    channel.client = { from: () => ({ update: (payload, options) => ({ eq: async (_, id) => {
         assert.equal(options?.count, 'exact');
-        writes.push([id, status]);
+        writes.push([id, payload.status]);
+        writePayloads.push({ id, payload: { ...payload } });
         if (id === 'write-error') return { error: { code: 'private code text', message: 'private error text' }, count: null, status: 400 };
         if (id === 'fallback' && status === 'completed') {
             return { error: { code: '22P05', message: 'invalid JSONB input' }, count: null, status: 400 };
@@ -188,7 +190,11 @@ try {
             metadata: { transport: 'broadcast_v1', execute_via_mqtt: false, origin_instance: 'backend' } },
     });
     await channel.updateCallResult('tool-error', 'completed', { isError: true });
+    assert.deepEqual(writePayloads.find(write => write.id === 'tool-error').payload.result, { isError: true },
+        'completed tool result content must be preserved in the persisted payload');
     await channel.updateCallResult('failed-result', 'failed', null, 'private error text');
+    assert.equal(writePayloads.find(write => write.id === 'failed-result').payload.error_message, 'private error text',
+        'genuine failed-result detail must remain in the database payload');
     const persistenceLogs = [];
     const originalConsoleError = console.error;
     console.error = (...args) => persistenceLogs.push(args.join(' '));
@@ -232,6 +238,10 @@ try {
     assert.equal(await channel.updateCallResult('unconfirmed', 'completed', {}), 'unconfirmed');
     assert.equal(await channel.updateCallResult('fallback', 'completed', {}), 'rejection_reported');
     assert.equal(await channel.updateCallResult('too-large', 'completed', { payload: 'large' }), 'rejection_reported');
+    assert.equal(writePayloads.find(write => write.id === 'fallback' && write.payload.status === 'failed').payload.error_message,
+        'Result could not be stored (PostgreSQL 22P05)');
+    assert.equal(writePayloads.find(write => write.id === 'too-large' && write.payload.status === 'failed').payload.error_message,
+        'Result too large to store');
     assert.deepEqual(writes, [
         ['broadcast', 'completed'],
         ['tool-error', 'completed'],
@@ -248,15 +258,19 @@ try {
     // A response can be lost after the server commits. The client must not
     // overwrite that successful result with a second terminal PATCH.
     const ambiguousWrites = [];
+    const ambiguousPayloads = [];
     let persistedStatus = 'executing';
-    channel.client = { from: () => ({ update: ({ status }, options) => ({ eq: async () => {
+    channel.client = { from: () => ({ update: (payload, options) => ({ eq: async () => {
         assert.equal(options?.count, 'exact');
-        ambiguousWrites.push(status);
-        persistedStatus = status;
+        ambiguousWrites.push(payload.status);
+        ambiguousPayloads.push({ ...payload });
+        persistedStatus = payload.status;
         return { error: { message: 'fetch failed' }, count: null, status: 0 };
     } }) }) };
     assert.equal(await channel.updateCallResult('lost-response', 'completed', { ok: true }), 'unknown');
     assert.deepEqual(ambiguousWrites, ['completed']);
+    assert.deepEqual(ambiguousPayloads[0].result, { ok: true },
+        'a lost acknowledgement must not alter the original completed result payload');
     assert.equal(persistedStatus, 'completed');
 
     // A rejected fetch promise is also ambiguous and must not trigger fallback.
