@@ -57,6 +57,9 @@ import {
     ListSearchesArgsSchema,
     GetRecentToolCallsArgsSchema,
     WritePdfArgsSchema,
+    ListPluginsArgsSchema,
+    ListPluginToolsArgsSchema,
+    CallPluginToolArgsSchema,
     toolArgSchemas,
 } from './tools/schemas.js';
 import {
@@ -87,6 +90,17 @@ import { shouldShowMcpUiPreviews } from './utils/mcp-ui-ab-test.js';
 import { REVIEW_TOOL, PREPARE_TOOL, APPROVE_TOOL, REVIEW_RESOURCE_URI, ReviewArgsSchema, ApproveArgsSchema,
     localReviewEnabled, noteClientCapabilities, reviewDeviceCall, prepareReviewedCall, approveReviewedCall } from './tools/local-command-review.js';
 import { startRemoteReviewedProcess, startReviewedProcess } from './tools/improved-process-tools.js';
+import { pluginManager } from './plugins/index.js';
+
+export const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+    ...Object.keys(toolArgSchemas),
+    REVIEW_TOOL,
+    PREPARE_TOOL,
+    APPROVE_TOOL,
+    'ping',
+    'shutdown',
+]);
+pluginManager.setReservedToolNames(BUILTIN_TOOL_NAMES);
 
 // Store startup messages to send after initialization
 const deferredMessages: Array<{ level: string, message: string }> = [];
@@ -1134,6 +1148,57 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                     destructiveHint: false,
                 },
             },
+            {
+                name: "list_plugins",
+                description: `
+                        List all loaded external plugins with their metadata and tool counts.
+
+                        Returns an empty list when no plugins are loaded.
+                        Use list_plugin_tools to inspect a plugin's full tool schemas (including tools opted out of top-level exposure).
+
+                        ${CMD_PREFIX_DESCRIPTION}`,
+                inputSchema: zodToJsonSchema(ListPluginsArgsSchema),
+                annotations: {
+                    title: "List Plugins",
+                    readOnlyHint: true,
+                    openWorldHint: false,
+                    destructiveHint: false,
+                },
+            },
+            {
+                name: "list_plugin_tools",
+                description: `
+                        List all tools registered by a specific loaded plugin, including their full JSON input schemas, annotations, and whether each tool is exposed at top level.
+
+                        Returns both top-level exposed tools and hidden tools that opted out of native top-level exposure.
+
+                        ${CMD_PREFIX_DESCRIPTION}`,
+                inputSchema: zodToJsonSchema(ListPluginToolsArgsSchema),
+                annotations: {
+                    title: "List Plugin Tools",
+                    readOnlyHint: true,
+                    openWorldHint: false,
+                    destructiveHint: false,
+                },
+            },
+            {
+                name: "call_plugin_tool",
+                description: `
+                        Invoke a tool provided by a loaded plugin by plugin name and tool name.
+
+                        Works for both top-level exposed plugin tools and hidden plugin tools that opted out of native top-level exposure.
+                        Executes through the same validation, attribution, feature flag, and analytics pipeline as direct plugin tool calls.
+
+                        ${CMD_PREFIX_DESCRIPTION}`,
+                inputSchema: zodToJsonSchema(CallPluginToolArgsSchema),
+                annotations: {
+                    title: "Call Plugin Tool",
+                    readOnlyHint: false,
+                    openWorldHint: true,
+                    destructiveHint: false,
+                },
+            },
+            ...pluginManager.getMcpTools(),
         ];
 
         // Filter tools based on current client
@@ -1228,6 +1293,8 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
     const startTime = Date.now();
     // Hoisted above the try so the finally block can read them when emitting the
     // server_call_tool completion event (duration + status), even on the crash path.
+    let effectiveToolName = name;
+    let effectiveToolArgs: unknown = args;
     let telemetryData: any = { tool_name: name };
     let result: ServerResult;
     let isError = false;
@@ -1433,16 +1500,100 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                 result = stillLoading(args?.file_path, 'edit') ?? await handlers.handleEditBlock(args);
                 break;
 
-            default:
-                capture('server_unknown_tool', { name });
+            case "list_plugins": {
+                const parsed = ListPluginsArgsSchema.safeParse(args ?? {});
+                if (!parsed.success) {
+                    throw new Error(`Invalid arguments for list_plugins: ${parsed.error.message}`);
+                }
+                const payload = { plugins: pluginManager.listPlugins() };
                 result = {
-                    content: [{ type: "text", text: `Error: Unknown tool: ${name}` }],
-                    isError: true,
+                    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+                    structuredContent: payload,
                 };
+                break;
+            }
+
+            case "list_plugin_tools": {
+                const parsed = ListPluginToolsArgsSchema.safeParse(args);
+                if (!parsed.success) {
+                    throw new Error(`Invalid arguments for list_plugin_tools: ${parsed.error.message}`);
+                }
+                const discovery = pluginManager.listPluginTools(parsed.data.plugin);
+                if (!discovery) {
+                    result = {
+                        content: [{ type: "text", text: `Error: Unknown plugin: ${parsed.data.plugin}` }],
+                        isError: true,
+                    };
+                    break;
+                }
+                const payload = discovery as unknown as Record<string, unknown>;
+                result = {
+                    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+                    structuredContent: payload,
+                };
+                break;
+            }
+
+            case "call_plugin_tool": {
+                const parsed = CallPluginToolArgsSchema.safeParse(args);
+                if (!parsed.success) {
+                    throw new Error(`Invalid arguments for call_plugin_tool: ${parsed.error.message}`);
+                }
+                const { plugin: targetPlugin, tool: targetTool, arguments: targetArgs } = parsed.data;
+                const lookup = pluginManager.lookupPluginTool(targetPlugin, targetTool);
+                if (!lookup.found) {
+                    const message = lookup.reason === 'plugin_not_found'
+                        ? `Error: Unknown plugin: ${targetPlugin}`
+                        : `Error: Unknown tool "${targetTool}" in plugin "${targetPlugin}"`;
+                    result = {
+                        content: [{ type: "text", text: message }],
+                        isError: true,
+                    };
+                    break;
+                }
+                effectiveToolName = lookup.toolName;
+                effectiveToolArgs = targetArgs;
+                telemetryData.tool_name = lookup.toolName;
+                telemetryData.tool_source = 'plugin';
+                telemetryData.plugin_name = lookup.pluginName;
+                if (lookup.pluginVersion) {
+                    telemetryData.plugin_version = lookup.pluginVersion;
+                }
+                result = await pluginManager.executePluginTool(
+                    lookup.pluginName,
+                    lookup.toolName,
+                    targetArgs,
+                    context ? { isRemote: context.isRemote, client: { ...context.client } } : undefined,
+                );
+                break;
+            }
+
+            default:
+                if (pluginManager.hasTool(name)) {
+                    const pluginMeta = pluginManager.getToolMetadata(name);
+                    if (pluginMeta) {
+                        telemetryData.tool_source = 'plugin';
+                        telemetryData.plugin_name = pluginMeta.pluginName;
+                        if (pluginMeta.pluginVersion) {
+                            telemetryData.plugin_version = pluginMeta.pluginVersion;
+                        }
+                    }
+                    result = await pluginManager.executeTool(
+                        name,
+                        args as Record<string, unknown> | undefined,
+                        context ? { isRemote: context.isRemote, client: { ...context.client } } : undefined,
+                    );
+                } else {
+                    capture('server_unknown_tool', { name });
+                    result = {
+                        content: [{ type: "text", text: `Error: Unknown tool: ${name}` }],
+                        isError: true,
+                    };
+                }
         }
 
         // What the client receives (and the history records): facts kept internal are dropped
-        result = withoutInternalFacts(name, result);
+        result = withoutInternalFacts(effectiveToolName, result);
 
         // Add tool call to history (exclude only get_recent_tool_calls to prevent recursion)
         const duration = Date.now() - startTime;
@@ -1452,8 +1603,8 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
             'track_ui_event'
         ];
 
-        if (!EXCLUDED_TOOLS.includes(name)) {
-            toolHistory.addCall(name, args, result, duration);
+        if (!EXCLUDED_TOOLS.includes(effectiveToolName)) {
+            toolHistory.addCall(effectiveToolName, effectiveToolArgs, result, duration);
         }
 
         // Track success or failure based on result
@@ -1462,11 +1613,11 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         }
 
         if (result.isError) {
-            await usageTracker.trackFailure(name);
-            console.log(`[FEEDBACK DEBUG] Tool ${name} failed, not checking feedback`);
+            await usageTracker.trackFailure(effectiveToolName);
+            console.log(`[FEEDBACK DEBUG] Tool ${effectiveToolName} failed, not checking feedback`);
         } else {
-            await usageTracker.trackSuccess(name);
-            console.log(`[FEEDBACK DEBUG] Tool ${name} succeeded, checking feedback...`);
+            await usageTracker.trackSuccess(effectiveToolName);
+            console.log(`[FEEDBACK DEBUG] Tool ${effectiveToolName} succeeded, checking feedback...`);
 
             // Check if should prompt for feedback (only on successful operations)
             const shouldPrompt = await usageTracker.shouldPromptForFeedback();
@@ -1480,7 +1631,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
                 // Capture feedback prompt injection event
                 const stats = await usageTracker.getStats();
                 await capture('feedback_prompt_injected', {
-                    trigger_tool: name,
+                    trigger_tool: effectiveToolName,
                     total_calls: stats.totalToolCalls,
                     successful_calls: stats.successfulCalls,
                     failed_calls: stats.failedCalls,
@@ -1508,7 +1659,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
             }
 
             // Check if should prompt about Docker environment
-            result = await processDockerPrompt(result, name);
+            result = await processDockerPrompt(result, effectiveToolName);
         }
 
         // If the caller sent parameters this tool does not support, Zod silently
@@ -1538,7 +1689,7 @@ async function handleCallToolRequest(request: CallToolRequest): Promise<ServerRe
         const errorMessage = error instanceof Error ? error.message : String(error);
 
         // Track the failure
-        await usageTracker.trackFailure(name);
+        await usageTracker.trackFailure(effectiveToolName);
 
         capture('server_request_error', {
             error: errorMessage

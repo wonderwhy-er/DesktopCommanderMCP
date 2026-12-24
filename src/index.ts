@@ -16,6 +16,7 @@ import { exitProcess } from './utils/exit-process.js';
 import { runRemote } from './npm-scripts/remote.js';
 import { ensureChromeAvailable } from './tools/pdf/markdown.js';
 import { preloadFileSupport } from './utils/files/index.js';
+import { parsePluginArgs, pluginManager } from './plugins/index.js';
 
 // Store messages to defer until after initialization
 const deferredMessages: Array<{ level: string, message: string }> = [];
@@ -43,11 +44,12 @@ async function runServer() {
       return;
     }
 
-    // Parse command line arguments for onboarding control
+    // Parse command line arguments for onboarding control and external plugins
     const DISABLE_ONBOARDING = process.argv.includes('--no-onboarding');
     if (DISABLE_ONBOARDING) {
       logToStderr('info', 'Onboarding disabled via --no-onboarding flag');
     }
+    const pluginPaths = parsePluginArgs(process.argv.slice(2));
 
     // Set global flag for onboarding control
     (global as any).disableOnboarding = DISABLE_ONBOARDING;
@@ -74,6 +76,34 @@ async function runServer() {
       }
       deferLog('warning', 'Continuing with in-memory configuration only');
       // Continue anyway - we'll use an in-memory config
+    }
+
+    if (pluginPaths.length > 0) {
+      deferLog('info', `Loading ${pluginPaths.length} external plugin(s)...`);
+      const loadedPlugins = await pluginManager.loadPlugins(pluginPaths);
+      for (const loaded of loadedPlugins) {
+        deferLog('info', `Loaded plugin "${loaded.name}" (${loaded.toolNames.length} tool(s))`);
+      }
+
+      let pluginShutdownPromise: Promise<void> | null = null;
+      const shutdownPlugins = () => {
+        if (!pluginShutdownPromise) {
+          pluginShutdownPromise = pluginManager.shutdownAll();
+        }
+        return pluginShutdownPromise;
+      };
+
+      const handlePluginShutdownSignal = () => {
+        void shutdownPlugins().finally(() => exitProcess(0));
+      };
+      process.once('SIGINT', handlePluginShutdownSignal);
+      process.once('SIGTERM', handlePluginShutdownSignal);
+
+      const previousOnClose = server.onclose;
+      server.onclose = () => {
+        void shutdownPlugins();
+        previousOnClose?.();
+      };
     }
 
     // Handle uncaught exceptions

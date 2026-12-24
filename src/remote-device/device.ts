@@ -22,6 +22,7 @@ export { getRemoteDeviceConfigPath };
 
 export interface MCPDeviceOptions {
     persistSession?: boolean;
+    pluginPaths?: string[];
 }
 
 /**
@@ -233,7 +234,7 @@ export class MCPDevice {
         this.remoteChannel.onSessionRefreshed((session) => void this.savePersistedConfig(session));
 
         // Initialize desktop integration
-        this.desktop = new DesktopCommanderIntegration();
+        this.desktop = new DesktopCommanderIntegration({ pluginPaths: options.pluginPaths });
 
         // Readiness is a claim about executing, so it has to consult the local
         // executor too. Read through a probe rather than a cached flag: there

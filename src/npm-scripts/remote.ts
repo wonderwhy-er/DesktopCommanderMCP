@@ -3,6 +3,7 @@ import os from 'os';
 import { captureRemote } from '../utils/capture.js';
 import { startDeviceLog } from '../remote-device/diagnostics/device-log.js';
 import { startTerminalTimestamps } from '../utils/terminal-timestamps.js';
+import { parsePluginArgs } from '../plugins/index.js';
 
 const BLUE = '\x1b[34m';
 const RESET = '\x1b[0m';
@@ -35,6 +36,7 @@ Options:
   --no-upload           With --report: only save the zip, don't send it
   --no-persist-session  Do not reuse or save authentication for this run
   --disable-no-sleep    Do not prevent sleep while the remote device is running
+  --plugin <path>       Load an external .mjs plugin in the local MCP child (repeatable)
   --debug                Enable verbose debug logging
   -h, --help             Show this help
 
@@ -69,6 +71,10 @@ Note:
         await runReport();
         return;
     }
+
+    // Validate repeatable --plugin flags before printing banner or starting caffeinate
+    const pluginPaths = parsePluginArgs(process.argv.slice(3));
+
     printRemoteHeader();
 
     // --persist-session is kept as an accepted no-op so existing invocations
@@ -109,6 +115,6 @@ Note:
         }
     }
 
-    const device = new MCPDevice({ persistSession });
+    const device = new MCPDevice({ persistSession, pluginPaths });
     await device.start();
 }

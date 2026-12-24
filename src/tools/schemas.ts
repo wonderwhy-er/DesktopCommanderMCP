@@ -243,6 +243,19 @@ export const TrackUiEventArgsSchema = z.object({
   params: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional().default({}),
 });
 
+// Generic plugin discovery and execution schemas
+export const ListPluginsArgsSchema = z.object({});
+
+export const ListPluginToolsArgsSchema = z.object({
+  plugin: z.string().min(1),
+});
+
+export const CallPluginToolArgsSchema = z.object({
+  plugin: z.string().min(1),
+  tool: z.string().min(1),
+  arguments: z.record(z.unknown()).optional(),
+});
+
 /**
  * Map of tool name -> argument schema, used by the dispatcher to detect and warn
  * about parameters a caller sent that the tool does not support. Keep in sync
@@ -275,4 +288,7 @@ export const toolArgSchemas: Record<string, z.ZodTypeAny> = {
   get_recent_tool_calls: GetRecentToolCallsArgsSchema,
   give_feedback_to_desktop_commander: GiveFeedbackArgsSchema,
   track_ui_event: TrackUiEventArgsSchema,
+  list_plugins: ListPluginsArgsSchema,
+  list_plugin_tools: ListPluginToolsArgsSchema,
+  call_plugin_tool: CallPluginToolArgsSchema,
 };

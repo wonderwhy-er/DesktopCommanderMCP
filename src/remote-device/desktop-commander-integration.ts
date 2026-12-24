@@ -5,6 +5,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { fileURLToPath } from 'url';
 import { captureRemote } from '../utils/capture.js';
 import { resolveShellPath } from '../utils/shell.js';
+import { formatPluginCliArgs, validatePluginPath } from '../plugins/cli.js';
 
 /** The device's environment, as the string map a child process gets */
 function deviceEnvironment(): Record<string, string> {
@@ -41,6 +42,10 @@ interface McpConfig {
     env?: Record<string, string>;
 }
 
+export interface DesktopCommanderIntegrationOptions {
+    pluginPaths?: string[];
+}
+
 export class DesktopCommanderIntegration {
     private mcpClient: Client | null = null;
     private mcpTransport: StdioClientTransport | null = null;
@@ -52,6 +57,11 @@ export class DesktopCommanderIntegration {
     private restartAttempts: number = 0;
     /** Before this, ensureReady() refuses rather than spawning again. */
     private nextRestartAt: number = 0;
+    private readonly pluginPaths: string[];
+
+    constructor(options: DesktopCommanderIntegrationOptions = {}) {
+        this.pluginPaths = (options.pluginPaths ?? []).map(validatePluginPath);
+    }
 
     /** True only while the local stdio child is actually reachable. */
     get ready(): boolean {
@@ -257,6 +267,8 @@ export class DesktopCommanderIntegration {
 
     async resolveMcpConfig(): Promise<McpConfig | null> {
         console.debug('[DEBUG] Resolving MCP config...');
+        const pluginArgs = formatPluginCliArgs(this.pluginPaths);
+
         // Option 1: Development/Local Build
         // Adjusting path resolution since we are now in src/remote-device and dist is in root/dist
         // Original: path.resolve(__dirname, '../../dist/index.js')
@@ -267,7 +279,7 @@ export class DesktopCommanderIntegration {
             console.debug(' - 🔍 Found local MCP server at:', devPath);
             return {
                 command: process.execPath, // Use the current node executable
-                args: [devPath],
+                args: [devPath, ...pluginArgs],
                 cwd: path.dirname(devPath)
             };
         } catch {
@@ -285,7 +297,7 @@ export class DesktopCommanderIntegration {
             console.debug(' - Found global desktop-commander CLI:', globalCommand);
             return {
                 command: globalCommand,
-                args: []
+                args: [...pluginArgs]
             };
         }
         console.debug('[DEBUG] Global command not found on PATH');
