@@ -224,6 +224,26 @@ try {
     assert.equal(await channel.updateCallResult('rejected-fetch', 'completed', { ok: true }), 'unknown');
     assert.deepEqual(rejectedWrites, ['completed']);
 
+    // A completed HTTP 5xx response is also ambiguous: the backend may have
+    // committed before an intermediary failed the response.
+    const serverErrorWrites = [];
+    channel.client = { from: () => ({ update: ({ status }) => ({ eq: async () => {
+        serverErrorWrites.push(status);
+        return { error: { message: 'bad gateway' }, count: null, status: 502 };
+    } }) }) };
+    assert.equal(await channel.updateCallResult('server-error', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(serverErrorWrites, ['completed']);
+
+    // A status=0 response with no commit must also remain a single ambiguous
+    // attempt; the client cannot infer non-commit from the missing response.
+    const noCommitWrites = [];
+    channel.client = { from: () => ({ update: ({ status }) => ({ eq: async () => {
+        noCommitWrites.push(status);
+        return { error: { message: 'fetch failed' }, count: null, status: 0 };
+    } }) }) };
+    assert.equal(await channel.updateCallResult('no-commit-response', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(noCommitWrites, ['completed']);
+
     // If the deterministic-rejection fallback itself loses its response,
     // do not recurse or issue a third terminal write.
     const fallbackWrites = [];
