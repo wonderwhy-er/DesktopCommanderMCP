@@ -238,10 +238,12 @@ try {
     assert.equal(await channel.updateCallResult('unconfirmed', 'completed', {}), 'unconfirmed');
     assert.equal(await channel.updateCallResult('fallback', 'completed', {}), 'rejection_reported');
     assert.equal(await channel.updateCallResult('too-large', 'completed', { payload: 'large' }), 'rejection_reported');
-    assert.equal(writePayloads.find(write => write.id === 'fallback' && write.payload.status === 'failed').payload.error_message,
-        'Result could not be stored (PostgreSQL 22P05)');
-    assert.equal(writePayloads.find(write => write.id === 'too-large' && write.payload.status === 'failed').payload.error_message,
-        'Result too large to store');
+    const fallbackFailedWrite = writePayloads.find(write => write.id === 'fallback' && write.payload.status === 'failed');
+    assert.equal('result' in fallbackFailedWrite.payload, false, 'the 22P05 fallback must not resend the rejected result');
+    assert.equal(fallbackFailedWrite.payload.error_message, 'Result could not be stored (PostgreSQL 22P05)');
+    const tooLargeFailedWrite = writePayloads.find(write => write.id === 'too-large' && write.payload.status === 'failed');
+    assert.equal('result' in tooLargeFailedWrite.payload, false, 'the 413 fallback must not resend the rejected result');
+    assert.equal(tooLargeFailedWrite.payload.error_message, 'Result too large to store');
     assert.deepEqual(writes, [
         ['broadcast', 'completed'],
         ['tool-error', 'completed'],
