@@ -816,8 +816,10 @@ export class MCPDevice {
             );
             await captureRemote('remote_device_tool_result_persistence_uncertain', {
                 tool_name,
-                errorMessage: error?.message ?? 'Unknown persistence error',
-                errorCode: error?.code,
+                outcome: 'unknown',
+                errorCode: typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}$/i.test(error.code)
+                    ? error.code.toUpperCase()
+                    : undefined,
             }).catch(() => {});
         }
     }
