@@ -189,7 +189,16 @@ try {
     });
     await channel.updateCallResult('tool-error', 'completed', { isError: true });
     await channel.updateCallResult('failed-result', 'failed', null, 'private error text');
-    await channel.updateCallResult('write-error', 'failed', null, 'fixture error');
+    const persistenceLogs = [];
+    const originalConsoleError = console.error;
+    console.error = (...args) => persistenceLogs.push(args.join(' '));
+    try {
+        await channel.updateCallResult('write-error', 'failed', null, 'fixture error');
+    } finally {
+        console.error = originalConsoleError;
+    }
+    assert.equal(persistenceLogs.join(' ').includes('private error text'), false);
+    assert.equal(persistenceLogs.join(' ').includes('private code text'), false);
     await waitUntil(() => sent.some(body => body.events.some(event => event.name === 'remote_channel_update_call_result_error')),
         3000, 'result-write error telemetry');
     const writeErrorEvent = sent.flatMap(body => body.events)
