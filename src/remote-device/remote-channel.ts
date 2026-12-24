@@ -1501,7 +1501,12 @@ export class RemoteChannel {
         }
     }
 
-    async updateCallResult(callId: string, status: string, result: any = null, errorMessage: string | null = null): Promise<void> {
+    async updateCallResult(
+        callId: string,
+        status: string,
+        result: any = null,
+        errorMessage: string | null = null,
+    ): Promise<'confirmed' | 'not_applied' | 'unconfirmed' | 'unknown' | 'rejection_reported'> {
         if (!this.client) {
             throw new Error('Client not initialized');
         }
@@ -1510,19 +1515,10 @@ export class RemoteChannel {
         const updateData: { status: string; result?: unknown; error_message?: string } = { status };
 
         // Strip NUL (U+0000) before it reaches the jsonb `result` column.
-        // jsonb cannot store  and rejects the whole write (Postgres 22P05),
-        // which otherwise leaves the call stuck 'executing' → the user waits out
-        // a 5-minute timeout for a tool that actually ran. Common with binary
-        // file reads / process output. error_message is text, so it's exempt.
+        // jsonb cannot store it and rejects the whole write (Postgres 22P05).
         if (result !== null) updateData.result = stripNullBytes(result);
-        // Postgres `text` rejects NUL too (not just jsonb) — a NUL-bearing error
-        // message would fail this terminal write, and because result === null the
-        // fallback below wouldn't fire, stranding the call until the 5-min timeout.
         if (errorMessage !== null) updateData.error_message = stripNullBytes(errorMessage);
 
-        // Gated: the size is only knowable by serializing, and results reach
-        // 13 MB — doing that eagerly for a log line would cost more than the
-        // rest of this function.
         if (process.env.DEBUG_MODE === 'true') {
             console.debug(
                 `[DEBUG] Updating call result: ${callId} status=${status}` +
@@ -1530,33 +1526,53 @@ export class RemoteChannel {
             );
         }
 
-        const { error, count } = await this.client
-            .from('mcp_remote_calls')
-            .update(updateData, { count: 'exact' })
-            .eq('id', callId);
+        let response: { error: any; count: number | null; status: number };
+        try {
+            response = await this.client
+                .from('mcp_remote_calls')
+                .update(updateData, { count: 'exact' })
+                .eq('id', callId);
+        } catch (writeError: any) {
+            // The request may have committed before the response was lost.
+            // Never issue a second terminal PATCH for an ambiguous outcome.
+            console.error('[DEBUG] Result write outcome unknown:', writeError?.message);
+            captureRemote('remote_channel_update_call_result_unknown', {
+                errorMessage: writeError?.message ?? 'Unknown transport error',
+                errorCode: writeError?.code,
+            });
+            return 'unknown';
+        }
 
+        const { error, count, status: httpStatus } = response;
         if (error) {
-            console.error('[DEBUG] Failed to update call result:', error.message);
-            await captureRemote('remote_channel_update_call_result_error', { error });
+            console.error('[DEBUG] Failed to update call result:', error.message, 'HTTP:', httpStatus);
+            captureRemote('remote_channel_update_call_result_error', {
+                errorMessage: error.message,
+                errorCode: error.code,
+                httpStatus,
+            });
 
-            // Fail-fast fallback: if the RESULT write failed (sanitize should
-            // prevent the NUL case, but any unstorable payload lands here),
-            // record a terminal 'failed' with a text-only message so the user
-            // gets an immediate, honest error instead of a 5-minute phantom
-            // timeout. Guard against infinite recursion (only for result writes).
-            if (result !== null && status !== 'failed') {
-                await this.updateCallResult(
+            // Keep the historical text-only receipt only for the known,
+            // deterministic PostgreSQL JSONB rejection. status=0, 5xx, and
+            // unknown errors have an ambiguous commit outcome and must not
+            // trigger another terminal PATCH.
+            if (httpStatus === 400 && error.code === '22P05' && result !== null && status !== 'failed') {
+                const fallback = await this.updateCallResult(
                     callId,
                     'failed',
                     null,
-                    `Result could not be stored (${error.message})`,
+                    'Result could not be stored (PostgreSQL 22P05)',
                 );
+                return fallback === 'confirmed' ? 'rejection_reported' : fallback;
             }
-        } else {
-            console.debug('[DEBUG] Call result update:', callId, 'rows updated:', count);
+            return 'unknown';
         }
-    }
 
+        console.debug('[DEBUG] Call result update:', callId, 'rows updated:', count);
+        if (count === 1) return 'confirmed';
+        if (count === 0) return 'not_applied';
+        return 'unconfirmed';
+    }
     /**
      * Reachable means all of it is true at once: the private channel is
      * joined, the join's status write landed, and the local executor answers.
