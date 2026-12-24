@@ -800,10 +800,10 @@ export class MCPDevice {
                 console.error(
                     `⚠️ Tool ${tool_name} executed, but result persistence is ${persistence}`,
                 );
-                captureRemote('remote_device_tool_result_persistence_uncertain', {
+                await captureRemote('remote_device_tool_result_persistence_uncertain', {
                     tool_name,
                     persistence,
-                });
+                }).catch(() => {});
             }
         } catch (error: any) {
             // The tool has already returned successfully. A failure to persist
@@ -814,11 +814,11 @@ export class MCPDevice {
                 `⚠️ Tool ${tool_name} executed, but result persistence threw:`,
                 error?.message,
             );
-            captureRemote('remote_device_tool_result_persistence_uncertain', {
+            await captureRemote('remote_device_tool_result_persistence_uncertain', {
                 tool_name,
                 errorMessage: error?.message ?? 'Unknown persistence error',
                 errorCode: error?.code,
-            });
+            }).catch(() => {});
         }
     }
 
