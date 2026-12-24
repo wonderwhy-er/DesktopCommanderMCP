@@ -811,8 +811,7 @@ export class MCPDevice {
             // because the completed PATCH may have committed before its reply
             // was lost. Leave the row untouched; backend timeout/reconciliation policy owns this unresolved call.
             console.error(
-                `⚠️ Tool ${tool_name} executed, but result persistence threw:`,
-                error?.message,
+                `⚠️ Tool ${tool_name} executed, but result persistence threw; outcome unknown.`,
             );
             await captureRemote('remote_device_tool_result_persistence_uncertain', {
                 tool_name,
