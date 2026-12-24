@@ -164,15 +164,21 @@ try {
     }
 
     const writes = [];
-    channel.client = { from: () => ({ update: ({ status }, options) => ({ eq: async (_, id) => {
+    const writePayloads = [];
+    channel.client = { from: () => ({ update: (payload, options) => ({ eq: async (_, id) => {
         assert.equal(options?.count, 'exact');
-        writes.push([id, status]);
-        if (id === 'write-error' || (id === 'fallback' && status === 'completed')) {
-            return { error: { message: 'private error text' }, count: null };
+        writes.push([id, payload.status]);
+        writePayloads.push({ id, payload: { ...payload } });
+        if (id === 'write-error') return { error: { code: 'private code text', message: 'private error text' }, count: null, status: 400 };
+        if (id === 'fallback' && payload.status === 'completed') {
+            return { error: { code: '22P05', message: 'invalid JSONB input' }, count: null, status: 400 };
         }
-        if (id === 'missing') return { error: null, count: 0 };
-        if (id === 'unconfirmed') return { error: null, count: null };
-        return { error: null, count: 1 };
+        if (id === 'too-large' && payload.status === 'completed') {
+            return { error: { message: 'private oversized payload details' }, count: null, status: 413 };
+        }
+        if (id === 'missing') return { error: null, count: 0, status: 204 };
+        if (id === 'unconfirmed') return { error: null, count: null, status: 204 };
+        return { error: null, count: 1, status: 204 };
     } }) }) };
     rolloutManager.update({ DEVICE_MQTT_V2_TRANSPORT_ENABLED: false });
     const device = new MCPDevice();
@@ -184,11 +190,60 @@ try {
             metadata: { transport: 'broadcast_v1', execute_via_mqtt: false, origin_instance: 'backend' } },
     });
     await channel.updateCallResult('tool-error', 'completed', { isError: true });
+    assert.deepEqual(writePayloads.find(write => write.id === 'tool-error').payload.result, { isError: true },
+        'completed tool result content must be preserved in the persisted payload');
     await channel.updateCallResult('failed-result', 'failed', null, 'private error text');
-    await channel.updateCallResult('write-error', 'failed', null, 'fixture error');
-    await channel.updateCallResult('missing', 'completed', {});
-    await channel.updateCallResult('unconfirmed', 'completed', {});
-    await channel.updateCallResult('fallback', 'completed', {});
+    assert.equal(writePayloads.find(write => write.id === 'failed-result').payload.error_message, 'private error text',
+        'genuine failed-result detail must remain in the database payload');
+    const persistenceLogs = [];
+    const originalConsoleError = console.error;
+    console.error = (...args) => persistenceLogs.push(args.join(' '));
+    try {
+        await channel.updateCallResult('write-error', 'failed', null, 'fixture error');
+    } finally {
+        console.error = originalConsoleError;
+    }
+    assert.equal(persistenceLogs.join(' ').includes('private error text'), false);
+    assert.equal(persistenceLogs.join(' ').includes('private code text'), false);
+    await waitUntil(() => sent.some(body => body.events.some(event => event.name === 'remote_channel_update_call_result_error')),
+        3000, 'result-write error telemetry');
+    const writeErrorEvent = sent.flatMap(body => body.events)
+        .find(event => event.name === 'remote_channel_update_call_result_error');
+    assert.equal(writeErrorEvent.params.httpStatus, 400);
+    assert.equal(writeErrorEvent.params.outcome, 'unknown');
+    assert.equal('errorMessage' in writeErrorEvent.params, false);
+    assert.equal('errorCode' in writeErrorEvent.params, false);
+    assert.equal(JSON.stringify(writeErrorEvent.params).includes('private error text'), false);
+    assert.equal(JSON.stringify(writeErrorEvent.params).includes('private code text'), false);
+    assert.equal(JSON.stringify(writeErrorEvent.params).includes('fixture error'), false);
+
+    // Caller-level persistence exceptions must not send arbitrary exception text
+    // through telemetry either.
+    const originalUpdateCallResult = channel.updateCallResult.bind(channel);
+    channel.updateCallResult = async () => { throw new TypeError('private persistence details'); };
+    await device.handleNewToolCall({
+        claimed: true,
+        new: { id: 'caller-write-error', device_id: channel.deviceId, tool_name: 'ping', tool_args: {},
+            metadata: { transport: 'broadcast_v1', execute_via_mqtt: false, origin_instance: 'backend' } },
+    });
+    channel.updateCallResult = originalUpdateCallResult;
+    await waitUntil(() => sent.some(body => body.events.some(event => event.name === 'remote_device_tool_result_persistence_uncertain')),
+        3000, 'caller persistence uncertainty telemetry');
+    const callerErrorEvent = sent.flatMap(body => body.events)
+        .find(event => event.name === 'remote_device_tool_result_persistence_uncertain');
+    assert.equal(callerErrorEvent.params.outcome, 'unknown');
+    assert.equal('errorMessage' in callerErrorEvent.params, false);
+    assert.equal(JSON.stringify(callerErrorEvent.params).includes('private persistence details'), false);
+    assert.equal(await channel.updateCallResult('missing', 'completed', {}), 'not_applied');
+    assert.equal(await channel.updateCallResult('unconfirmed', 'completed', {}), 'unconfirmed');
+    assert.equal(await channel.updateCallResult('fallback', 'completed', {}), 'rejection_reported');
+    assert.equal(await channel.updateCallResult('too-large', 'completed', { payload: 'large' }), 'rejection_reported');
+    const fallbackFailedWrite = writePayloads.find(write => write.id === 'fallback' && write.payload.status === 'failed');
+    assert.equal('result' in fallbackFailedWrite.payload, false, 'the 22P05 fallback must not resend the rejected result');
+    assert.equal(fallbackFailedWrite.payload.error_message, 'Result could not be stored (PostgreSQL 22P05)');
+    const tooLargeFailedWrite = writePayloads.find(write => write.id === 'too-large' && write.payload.status === 'failed');
+    assert.equal('result' in tooLargeFailedWrite.payload, false, 'the 413 fallback must not resend the rejected result');
+    assert.equal(tooLargeFailedWrite.payload.error_message, 'Result too large to store');
     assert.deepEqual(writes, [
         ['broadcast', 'completed'],
         ['tool-error', 'completed'],
@@ -198,7 +253,76 @@ try {
         ['unconfirmed', 'completed'],
         ['fallback', 'completed'],
         ['fallback', 'failed'],
+        ['too-large', 'completed'],
+        ['too-large', 'failed'],
     ]);
+
+    // A response can be lost after the server commits. The client must not
+    // overwrite that successful result with a second terminal PATCH.
+    const ambiguousWrites = [];
+    const ambiguousPayloads = [];
+    let persistedStatus = 'executing';
+    channel.client = { from: () => ({ update: (payload, options) => ({ eq: async () => {
+        assert.equal(options?.count, 'exact');
+        ambiguousWrites.push(payload.status);
+        ambiguousPayloads.push({ ...payload });
+        persistedStatus = payload.status;
+        return { error: { message: 'fetch failed' }, count: null, status: 0 };
+    } }) }) };
+    assert.equal(await channel.updateCallResult('lost-response', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(ambiguousWrites, ['completed']);
+    assert.deepEqual(ambiguousPayloads[0].result, { ok: true },
+        'a lost acknowledgement must not alter the original completed result payload');
+    assert.equal(persistedStatus, 'completed');
+
+    // A rejected fetch promise is also ambiguous and must not trigger fallback.
+    const rejectedWrites = [];
+    channel.client = { from: () => ({ update: ({ status }) => ({ eq: async () => {
+        rejectedWrites.push(status);
+        throw new TypeError('fetch failed');
+    } }) }) };
+    assert.equal(await channel.updateCallResult('rejected-fetch', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(rejectedWrites, ['completed']);
+    await waitUntil(() => sent.some(body => body.events.some(event => event.name === 'remote_channel_update_call_result_unknown')),
+        3000, 'ambiguous result-write telemetry');
+    const unknownWriteEvent = sent.flatMap(body => body.events)
+        .find(event => event.name === 'remote_channel_update_call_result_unknown');
+    assert.equal(unknownWriteEvent.params.outcome, 'unknown');
+    assert.equal('errorMessage' in unknownWriteEvent.params, false);
+    assert.equal(JSON.stringify(unknownWriteEvent.params).includes('fetch failed'), false);
+
+    // A completed HTTP 5xx response is also ambiguous: the backend may have
+    // committed before an intermediary failed the response.
+    const serverErrorWrites = [];
+    channel.client = { from: () => ({ update: ({ status }) => ({ eq: async () => {
+        serverErrorWrites.push(status);
+        return { error: { message: 'bad gateway' }, count: null, status: 502 };
+    } }) }) };
+    assert.equal(await channel.updateCallResult('server-error', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(serverErrorWrites, ['completed']);
+
+    // A status=0 response with no commit must also remain a single ambiguous
+    // attempt; the client cannot infer non-commit from the missing response.
+    const noCommitWrites = [];
+    channel.client = { from: () => ({ update: ({ status }) => ({ eq: async () => {
+        noCommitWrites.push(status);
+        return { error: { message: 'fetch failed' }, count: null, status: 0 };
+    } }) }) };
+    assert.equal(await channel.updateCallResult('no-commit-response', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(noCommitWrites, ['completed']);
+
+    // If the deterministic-rejection fallback itself loses its response,
+    // do not recurse or issue a third terminal write.
+    const fallbackWrites = [];
+    channel.client = { from: () => ({ update: ({ status }) => ({ eq: async () => {
+        fallbackWrites.push(status);
+        if (status === 'completed') {
+            return { error: { code: '22P05', message: 'invalid JSONB input' }, count: null, status: 400 };
+        }
+        return { error: { message: 'fetch failed' }, count: null, status: 0 };
+    } }) }) };
+    assert.equal(await channel.updateCallResult('fallback-lost', 'completed', { ok: true }), 'unknown');
+    assert.deepEqual(fallbackWrites, ['completed', 'failed']);
 
     // Wait for a later receipt because transport events are sent asynchronously.
     received('after-writes');

@@ -795,14 +795,35 @@ export class MCPDevice {
         const outcome = result?.isError === true ? 'tool_error' : 'success';
         observeTransport({ stage: 'tool_call_completed', operation: 'call_tool', outcome, ...observation });
         try {
-            await this.remoteChannel.updateCallResult(call_id, 'completed', result);
+            const persistence = await this.remoteChannel.updateCallResult(call_id, 'completed', result);
+            if (persistence !== 'confirmed' && persistence !== 'rejection_reported') {
+                console.error(
+                    `⚠️ Tool ${tool_name} executed, but result persistence is ${persistence}`,
+                );
+                await captureRemote('remote_device_tool_result_persistence_uncertain', {
+                    tool_name,
+                    persistence,
+                }).catch(() => {});
+            }
         } catch (error: any) {
-            console.error(`❌ Tool call ${tool_name} failed:`, error?.message);
-            await this.reportToolCallFailure(call_id, tool_name, error);
+            // The tool has already returned successfully. A failure to persist
+            // its result is not a tool-execution failure: do not write 'failed',
+            // because the completed PATCH may have committed before its reply
+            // was lost. Leave the row untouched; backend timeout/reconciliation policy owns this unresolved call.
+            console.error(
+                `⚠️ Tool ${tool_name} executed, but result persistence threw; outcome unknown.`,
+            );
+            await captureRemote('remote_device_tool_result_persistence_uncertain', {
+                tool_name,
+                outcome: 'unknown',
+                errorCode: typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}$/i.test(error.code)
+                    ? error.code.toUpperCase()
+                    : undefined,
+            }).catch(() => {});
         }
     }
 
-    /** Reports a tool call that failed, or whose result couldn't be saved, and writes its "failed" row. */
+    /** Reports an actual tool-execution failure and writes its "failed" row. */
     private async reportToolCallFailure(call_id: string, tool_name: string, error: any) {
         // The failure path must not fail: handleNewToolCall's promise is discarded
         // at every call site, so a throw here becomes an unhandled rejection
