@@ -18,6 +18,7 @@
 import { MCPDevice } from '../dist/remote-device/device.js';
 import { HEARTBEAT_INTERVAL_MS, RemoteChannel } from '../dist/remote-device/remote-channel.js';
 import { exitProcess } from '../dist/utils/exit-process.js';
+import { format } from 'node:util';
 import { BROADCAST_ROUTE, matchesClaimRoute } from './helpers/remote-calls-table.js';
 
 // Server-side windows this device's last_seen must fit inside: the offline
@@ -438,7 +439,7 @@ await test('a persistence exception after successful execution does not write a 
   device.reportToolCallFailure = async () => { failureReports++; };
   const persistenceLogs = [];
   const originalConsoleError = console.error;
-  console.error = (...args) => persistenceLogs.push(args.join(' '));
+  console.error = (...args) => persistenceLogs.push(format(...args));
   try {
     await device.handleNewToolCall(payloadFor('call-persistence-uncertain'));
   } finally {
