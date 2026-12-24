@@ -1536,17 +1536,17 @@ export class RemoteChannel {
             // The request may have committed before the response was lost.
             // Never issue a second terminal PATCH for an ambiguous outcome.
             console.error('[DEBUG] Result write outcome unknown:', writeError?.message);
-            captureRemote('remote_channel_update_call_result_unknown', {
+            await captureRemote('remote_channel_update_call_result_unknown', {
                 errorMessage: writeError?.message ?? 'Unknown transport error',
                 errorCode: writeError?.code,
-            });
+            }).catch(() => {});
             return 'unknown';
         }
 
         const { error, count, status: httpStatus } = response;
         if (error) {
             console.error('[DEBUG] Failed to update call result:', error.message, 'HTTP:', httpStatus);
-            captureRemote('remote_channel_update_call_result_error', {
+            await captureRemote('remote_channel_update_call_result_error', {
                 errorMessage: error.message,
                 errorCode: error.code,
                 httpStatus,
