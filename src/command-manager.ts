@@ -2,7 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import {configManager} from './config-manager.js';
 import {capture} from "./utils/capture.js";
-import {getShellType, isShellAvailable, programName, resolveShellPath, type ShellType} from './utils/shell.js';
+import {getShellType, isShellAvailable, POSIX_SHELLS, programName, resolveShellPath, type ShellType} from './utils/shell.js';
 import {sameShellTexts, shellRuns} from './utils/inline-shells.js';
 import {shellScriptFiles} from './utils/shell-script-files.js';
 import {readPosixCommands} from './utils/posix-commands.js';
@@ -467,6 +467,31 @@ class CommandManager {
             failureCategory = 'validator_error';
             // PowerShell runs nothing when it isn't there or can't parse the command: it, or start_process, answers
             if (shellType === 'powershell' && !isShellAvailable(shell)) return { verdict: 'allowed' };
+            // The shell itself runs the command, so it is checked like any program in it:
+            // a blocked executable passed as `shell` (python3, zsh, …) must not slip past
+            // blockedCommands just because it never appears in the command text. A rule the
+            // user already reviewed for this exact call (reviewedRules) still lets it run.
+            // set_config_value checks only that the list is an array
+            const entries = blockedCommands.filter((entry): entry is string => typeof entry === 'string');
+            const shellProgram = programName(shell, shellType);
+            const blockedShell = entries.find((candidate) =>
+                !reviewedRules.has(candidate) && programName(candidate, shellType) === shellProgram);
+            if (blockedShell !== undefined) {
+                return { verdict: 'blocked', name: blockedShell, detectedExecutable: shellProgram, reader: shellType };
+            }
+            // getShellType() calls every other executable 'posix', but only POSIX_SHELLS have
+            // the grammar readCommands() reads. Anything else (python3, nu, …) would run the
+            // command with `<executable> -c <command>` while the check read it as Bash, so a
+            // payload that is inert Bash arithmetic but live code for that executable bypassed
+            // both blockedCommands and review. Fail closed instead, unless the user reviewed
+            // this shell's block rule for this exact call above.
+            const reviewedShell = entries.some((candidate) =>
+                reviewedRules.has(candidate) && programName(candidate, shellType) === shellProgram);
+            if (shellType === 'posix' && !POSIX_SHELLS.has(shellProgram) && !reviewedShell) {
+                return { verdict: 'failed', failureCategory: 'validator_error', reader: shellType,
+                    reason: `Unsupported shell "${shell}": commands can only run in a shell whose grammar ` +
+                        'the command check can read (bash, sh, zsh, fish, PowerShell, cmd, …)' };
+            }
             const { cmdDelayedExpansion } = options;
             const reading = await this.readCommands(command, shell, options);
             // A parse error is the command's fault, not the server's, so it isn't logged or sent
@@ -477,8 +502,6 @@ class CommandManager {
             }
 
             const running = withStartedPrograms(this.withoutOwnFunctionCalls(reading, shellType), shell);
-            // set_config_value checks only that the list is an array
-            const entries = blockedCommands.filter((entry): entry is string => typeof entry === 'string');
             for (const found of running) {
                 // A name known only at run time ($tool) names no program the list could match
                 if (found.nameAtRunTime) continue;
