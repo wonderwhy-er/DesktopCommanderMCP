@@ -23,7 +23,7 @@ async function runTests() {
         skip('test-blocklist-bypass.js sets blockedCommands; run it through the runner: node test/run-all-tests.js test-blocklist-bypass.js');
         return;
     }
-    await configManager.setValue('blockedCommands', ['sudo', 'iptables', 'rm']);
+    await configManager.setValue('blockedCommands', ['sudo', 'iptables', 'rm', 'python3', 'zsh']);
 
     console.log('Testing checkCommand and extractCommands...\n');
 
@@ -58,6 +58,32 @@ async function runTests() {
         console.log('  $MYVAR ls =>', cmds8);
         assert.ok(cmds8.includes('ls'), 'FAIL: should extract "ls" and ignore $MYVAR');
         assert.ok(!cmds8.includes('$MYVAR'), 'FAIL: should not include $MYVAR as a command');
+
+        // Test 9: a blocked executable passed as the shell itself is blocked (#1175),
+        // even when the command text names no program at all
+        const payload = '((exec("print(1)")))';
+        for (const shell of ['python3', '/usr/bin/python3', 'zsh']) {
+            const check = await commandManager.checkCommand(payload, shell);
+            console.log(`  shell=${shell} =>`, check);
+            assert.strictEqual(check.verdict, 'blocked', `FAIL: shell ${shell} should be blocked`);
+        }
+
+        // Test 10: an executable that isn't a shell the check can read fails closed
+        // instead of running the command as `<executable> -c <command>` (#1175)
+        const unsupported = await commandManager.checkCommand('echo hi', 'nu');
+        console.log('  shell=nu =>', unsupported);
+        assert.strictEqual(unsupported.verdict, 'failed', 'FAIL: unsupported shell should fail closed');
+
+        // Test 11: reviewing the shell's block rule for this exact call still lets it run,
+        // so the one-time command review keeps working for a blocked shell
+        const reviewed = await commandManager.checkReviewedCommand(payload, 'python3', new Set(['python3']));
+        console.log('  reviewed shell=python3 =>', reviewed);
+        assert.notStrictEqual(reviewed.verdict, 'blocked', 'FAIL: reviewed shell should not stay blocked');
+        assert.notStrictEqual(reviewed.verdict, 'failed', 'FAIL: reviewed shell should not fail closed');
+
+        // Test 12: a supported, unblocked shell still runs ordinary commands
+        const allowed = await commandManager.checkCommand('echo hi', 'bash');
+        assert.strictEqual(allowed.verdict, 'allowed', 'FAIL: bash echo should be allowed');
 
         console.log('\nAll tests passed!');
     } catch (error) {
