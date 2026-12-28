@@ -4,6 +4,7 @@
  */
 
 import fs from 'fs/promises';
+import { assertFileLockHeld } from '../file-lock.js';
 import { FileHandler, FileResult, FileInfo, ReadOptions, EditResult } from './base.js';
 import { parsePdfToMarkdown, parseMarkdownToPdf, editPdf } from '../../tools/pdf/index.js';
 
@@ -91,6 +92,7 @@ export class PdfFileHandler implements FileHandler {
         const { validatePdfOperationPaths } = await import('../../tools/filesystem.js');
         const targetPath = await validatePdfOperationPaths(path, content, options?.outputPath);
         const resultBuffer = await editPdf(path, content);
+        assertFileLockHeld();
         await fs.writeFile(targetPath, resultBuffer);
         return { success: true, editsApplied: 1 };
     }

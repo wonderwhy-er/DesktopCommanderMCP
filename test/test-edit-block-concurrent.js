@@ -17,7 +17,11 @@ const folder = createTempDir('dc-concurrent-edit-');
 let clients = [];
 
 before(async () => {
-  clients = await Promise.all(Array.from({ length: SERVERS }, (_, i) => connectToServer(`concurrent-edit-${i}`)));
+  const attempts = await Promise.allSettled(
+    Array.from({ length: SERVERS }, (_, i) => connectToServer(`concurrent-edit-${i}`)));
+  clients = attempts.filter(({ status }) => status === 'fulfilled').map(({ value }) => value);
+  const failed = attempts.find(({ status }) => status === 'rejected');
+  if (failed) throw failed.reason;
 });
 
 after(async () => {
@@ -70,6 +74,18 @@ test('an edit does not undo a write_file of another server', async () => {
   for (let round = 0; round < ROUNDS; round++) {
     assert.ok(text.includes(`line ${round}: done.\n`), `edit ${round} is in the file`);
     assert.ok(text.includes(`appended ${round}\n`), `append ${round} is in the file`);
+  }
+});
+
+test('a write_file without a mode does not replace what another server has just appended', async () => {
+  for (let round = 0; round < ROUNDS; round++) {
+    const filePath = path.join(folder, `new-${round}.txt`);
+    await Promise.all([
+      // Rejected when the append comes first
+      clients[0].callTool({ name: 'write_file', arguments: { path: filePath, content: 'written\n' } }),
+      callTool(clients[1], 'write_file', { path: filePath, content: 'appended\n', mode: 'append' }),
+    ]);
+    assert.match(fs.readFileSync(filePath, 'utf8'), /appended/, `round ${round}`);
   }
 });
 
