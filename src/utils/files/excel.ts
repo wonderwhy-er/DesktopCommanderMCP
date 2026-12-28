@@ -6,6 +6,7 @@
 import type ExcelJS from 'exceljs';
 import fs from 'fs/promises';
 import { createRequire } from 'module';
+import { assertFileLockHeld } from '../file-lock.js';
 import { LazyPackage } from '../lazy-package.js';
 import {
     FileHandler,
@@ -261,6 +262,7 @@ ${JSON.stringify(data)}`;
             }
         }
 
+        assertFileLockHeld();
         await workbook.xlsx.writeFile(path);
 
         return { success: true, editsApplied: 1 };

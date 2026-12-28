@@ -4,6 +4,7 @@ import os from 'os';
 import fetch from 'cross-fetch';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { assertFileLockHeld } from '../utils/file-lock.js';
 import { addToolCallPaths, capture } from '../utils/capture.js';
 import { withTimeout, runWithAbortableTimeout } from '../utils/withTimeout.js';
 import { configManager } from '../config-manager.js';
@@ -737,6 +738,7 @@ export async function writeFile(filePath: string, content: string, mode: 'rewrit
     const handler = await getFileHandler(validPath);
 
     // Use handler to write the file
+    assertFileLockHeld();
     await handler.write(validPath, content, mode);
 }
 

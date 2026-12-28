@@ -18,6 +18,7 @@
 
 import fs from 'fs/promises';
 import { createRequire } from 'module';
+import { assertFileLockHeld } from '../file-lock.js';
 import type PizZip from 'pizzip';
 import { LazyPackage } from '../lazy-package.js';
 import { FileHandler, FileResult, FileInfo, ReadOptions, EditResult } from './base.js';
@@ -733,6 +734,7 @@ export class DocxFileHandler implements FileHandler {
                 compression: 'DEFLATE',
                 compressionOptions: { level: 6 },
             });
+            assertFileLockHeld();
             await fs.writeFile(path, outBuf);
 
             return { success: true, editsApplied: matchCount };

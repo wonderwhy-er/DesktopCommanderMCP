@@ -23,11 +23,13 @@ import { capture } from '../utils/capture.js';
 import { createErrorResponse } from '../error-handlers.js';
 import { EditBlockArgsSchema } from "./schemas.js";
 import path from 'path';
+import { z } from 'zod';
 import { detectLineEnding, normalizeLineEndings } from '../utils/lineEndingHandler.js';
 import { configManager } from '../config-manager.js';
 import { fuzzySearchLogger, type FuzzySearchLogEntry } from '../utils/fuzzySearchLogger.js';
 import { resolvePreviewFileType } from '../ui/file-preview/shared/preview-file-types.js';
 import { resolveAbsolutePath } from '../handlers/filesystem-handlers.js';
+import { FileLockedError, withFileLock } from '../utils/file-lock.js';
 import type { EditResult } from '../utils/files/base.js';
 
 interface SearchReplace {
@@ -422,15 +424,31 @@ function editFailure(result: EditResult): string {
 export async function handleEditBlock(args: unknown): Promise<ServerResult> {
     const parsed = EditBlockArgsSchema.parse(args);
 
+    let validatedPath: string;
+    try {
+        validatedPath = await validatePath(parsed.file_path);
+    } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        return createErrorResponse(errorMessage);
+    }
+
+    // Reading the file and writing it back must not interleave with another edit
+    try {
+        return await withFileLock(validatedPath, () => editBlock(parsed, validatedPath));
+    } catch (error) {
+        if (error instanceof FileLockedError) return createErrorResponse(error.message);
+        throw error;
+    }
+}
+
+async function editBlock(parsed: z.infer<typeof EditBlockArgsSchema>, validatedPath: string): Promise<ServerResult> {
     // Note: Check for truthy range to handle empty strings from AI clients that send all optional params
     const hasRange = parsed.range !== undefined && parsed.range !== '';
     const hasContent = parsed.content !== undefined && parsed.content !== '';
 
-    // Validate path and resolve handler once — used by both dispatch paths below
-    let validatedPath: string;
+    // Resolve handler once — used by both dispatch paths below
     let handler: Awaited<ReturnType<typeof import('../utils/files/factory.js').getFileHandler>>;
     try {
-        validatedPath = await validatePath(parsed.file_path);
         const { getFileHandler } = await import('../utils/files/factory.js');
         handler = await getFileHandler(validatedPath);
     } catch (error) {
