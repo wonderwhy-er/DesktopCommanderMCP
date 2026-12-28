@@ -9,12 +9,14 @@ import {
     writePdf,
     getDefaultEditorMetadata,
     type FileResult,
-    type MultiFileResult
+    type MultiFileResult,
+    validatePath
 } from '../tools/filesystem.js';
 import type { ReadOptions } from '../utils/files/base.js';
 import { TextFileHandler } from '../utils/files/text.js';
 
 import { ServerResult } from '../types.js';
+import { withFileLock } from '../utils/file-lock.js';
 import { withTimeout } from '../utils/withTimeout.js';
 import { createErrorResponse } from '../error-handlers.js';
 import { configManager } from '../config-manager.js';
@@ -352,8 +354,9 @@ export async function handleWriteFile(args: unknown): Promise<ServerResult> {
 💡 Performance tip: For optimal speed, consider chunking files into ≤30 line pieces in future operations.`;
         }
 
-        // Pass the mode parameter to writeFile
-        await writeFile(parsed.path, parsed.content, parsed.mode);
+        // Under the file's lock, so an edit_block running at the same time can't undo this write
+        const validatedPath = await validatePath(parsed.path);
+        await withFileLock(validatedPath, () => writeFile(parsed.path, parsed.content, parsed.mode));
 
         // Provide more informative message based on mode
         const modeMessage = parsed.mode === 'append' ? 'appended to' : 'wrote to';
