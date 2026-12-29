@@ -43,6 +43,7 @@ const COPIED_TO_DIST = {
   'dist/setup-claude-server.js': 'setup-claude-server.js',
   'dist/uninstall-claude-server.js': 'uninstall-claude-server.js',
   'dist/track-installation.js': 'track-installation.js',
+  'dist/telemetry-opt-out.js': 'telemetry-opt-out.js',
 };
 
 const toPosix = (file) => file.split(path.sep).join('/');

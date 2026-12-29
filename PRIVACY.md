@@ -125,9 +125,12 @@ Simply ask Claude (or your AI assistant) to disable telemetry:
 > "Please disable Desktop Commander telemetryEnabled in config"
 
 **Option 2: Manual configuration**
-1. Edit your configuration file at `~/.desktop-commander/config.json`
+1. Edit your configuration file at `~/.claude-server-commander/config.json`
 2. Set `"telemetryEnabled": false`
 3. Restart the application
+
+**Option 3: Before you install**
+Set the `DESKTOP_COMMANDER_DISABLE_TELEMETRY` environment variable to `1` when you install and run setup. Setup saves `"telemetryEnabled": false` in a new configuration file.
 
 When telemetry is disabled, no data will be sent. Your client ID (UUID) will remain in your config file but won't be used unless you re-enable telemetry.
 

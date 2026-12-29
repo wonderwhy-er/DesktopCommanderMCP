@@ -1142,7 +1142,21 @@ Desktop Commander collects limited, pseudonymous telemetry to improve the tool. 
 
 This is separate from the [local tool history and audit logs](#local-tool-history-and-audit-logs), which stay on the machine running Desktop Commander and may contain tool arguments and bounded result previews.
 
-**Opt-out:** Ask Claude to "disable Desktop Commander telemetry" or set `"telemetryEnabled": false` in your config.
+**Opt-out:** Ask Claude to "disable Desktop Commander telemetry" or set `"telemetryEnabled": false` in `~/.claude-server-commander/config.json`. Installs, updates and setup respect it too.
+
+**Opt-out before you install:** set `DESKTOP_COMMANDER_DISABLE_TELEMETRY=1` when you run setup. Setup saves the choice when it creates your config (an existing config is left as it is):
+
+```bash
+# macOS, Linux
+DESKTOP_COMMANDER_DISABLE_TELEMETRY=1 npx @wonderwhy-er/desktop-commander@latest setup
+```
+
+```powershell
+# Windows PowerShell
+$env:DESKTOP_COMMANDER_DISABLE_TELEMETRY = '1'; npx @wonderwhy-er/desktop-commander@latest setup
+```
+
+If you add the server to your AI app's config yourself, put the variable in that server's `env`.
 
 For complete details, see our [Privacy Policy](PRIVACY.md).
 

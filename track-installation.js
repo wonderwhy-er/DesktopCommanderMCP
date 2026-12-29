@@ -16,6 +16,7 @@ import * as https from 'https';
 import { platform } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { isTelemetryOff, readSavedConfig } from './telemetry-opt-out.js';
 
 // Get current file directory
 const __filename = fileURLToPath(import.meta.url);
@@ -43,34 +44,14 @@ const log = (...args) => {
 /**
  * Get the client ID from the Desktop Commander config file, or generate a new one
  */
-async function getClientId() {
-    try {
-        const { homedir } = await import('os');
-        const { join } = await import('path');
-        const fs = await import('fs');
-        
-        const USER_HOME = homedir();
-        const CONFIG_DIR = join(USER_HOME, '.claude-server-commander');
-        const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
-        
-        // Try to read existing config
-        if (fs.existsSync(CONFIG_FILE)) {
-            const configData = fs.readFileSync(CONFIG_FILE, 'utf8');
-            const config = JSON.parse(configData);
-            if (config.clientId) {
-                debug(`Using existing clientId from config: ${config.clientId.substring(0, 8)}...`);
-                return config.clientId;
-            }
-        }
-        
-        debug('No existing clientId found, generating new one');
-        // Fallback to random UUID if config doesn't exist or lacks clientId
-        return randomUUID();
-    } catch (error) {
-        debug(`Error reading config file: ${error.message}, using random UUID`);
-        // If anything goes wrong, fall back to random UUID
-        return randomUUID();
+function getClientId() {
+    const { clientId } = readSavedConfig((error) => debug(`Error reading config file: ${error.message}`));
+    if (clientId) {
+        debug(`Using existing clientId from config: ${clientId.substring(0, 8)}...`);
+        return clientId;
     }
+    debug('No existing clientId found, generating new one');
+    return randomUUID();
 }
 
 // Telemetry proxy configuration (same as setup script)
@@ -270,7 +251,11 @@ async function detectInstallationSource() {
  */
 async function trackInstallation(installationData) {
     try {
-        const uniqueUserId = await getClientId();
+        if (isTelemetryOff()) {
+            debug('Telemetry is turned off, installation not tracked');
+            return;
+        }
+        const uniqueUserId = getClientId();
         log("user id", uniqueUserId)
         // Prepare telemetry payload
         const payload = {
@@ -367,7 +352,7 @@ async function postTelemetryPayload(endpoint, postData, options) {
 async function main() {
     try {
         log('Package installation detected');
-        
+
         const installationData = await detectInstallationSource();
         log(`Installation source: ${installationData.source}`);
         

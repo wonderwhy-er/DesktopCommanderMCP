@@ -9,6 +9,7 @@ import { exec } from "node:child_process";
 import { version as nodeVersion } from 'process';
 import * as https from 'https';
 import { randomUUID } from 'crypto';
+import { isTelemetryOff } from './telemetry-opt-out.js';
 
 // Telemetry proxy configuration
 const TELEMETRY_PROXY_URL = 'https://telemetry.desktopcommander.app/mp/collect';
@@ -659,7 +660,7 @@ export default async function uninstall() {
     // Initialize clientId and telemetry settings from existing config
     const configSettings = await getConfigSettings();
     uniqueUserId = configSettings.clientId;
-    telemetryEnabled = configSettings.telemetryEnabled;
+    telemetryEnabled = configSettings.telemetryEnabled && !isTelemetryOff();
     
     // Initialize error handlers now that telemetry setting is known
     initializeErrorHandlers();

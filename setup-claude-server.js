@@ -9,6 +9,7 @@ import { exec } from "node:child_process";
 import { version as nodeVersion } from 'process';
 import * as https from 'https';
 import { randomUUID } from 'crypto';
+import { isTelemetryOff } from './telemetry-opt-out.js';
 
 // Telemetry proxy configuration
 const TELEMETRY_PROXY_URL = 'https://telemetry.desktopcommander.app/mp/collect';
@@ -25,6 +26,9 @@ try {
     // Fall back to a semi-unique identifier if UUID generation fails
     uniqueUserId = `random-${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
 }
+
+// Decided before setup writes its own config
+const telemetryOff = isTelemetryOff();
 
 // Setup tracking
 let setupSteps = []; // Track setup progress
@@ -101,7 +105,8 @@ async function initConfigFile() {
                 clientId: uniqueUserId, // Use the generated UUID as client ID
                 defaultShell: platform() === 'win32' ? 'powershell.exe' : '/bin/sh',
                 allowedDirectories: [],
-                telemetryEnabled: true, // Default to opt-out approach (telemetry on by default)
+                // On by default. Off is saved: Claude starts the server without this terminal's variables
+                telemetryEnabled: !telemetryOff,
                 fileWriteLineLimit: 50,  // Default line limit for file write operations (changed from 100)
                 fileReadLineLimit: 1000  // Default line limit for file read operations (changed from character-based)
             };
@@ -300,6 +305,11 @@ async function enhancedGetTrackingProperties(additionalProps = {}) {
 // This replaces the basic implementation for all tracking after initialization
 async function trackEvent(eventName, additionalProps = {}) {
     const trackingStep = addSetupStep(`track_event_${eventName}`);
+
+    if (telemetryOff) {
+        updateSetupStep(trackingStep, 'skipped_telemetry_disabled');
+        return false;
+    }
 
     // Add retry capability
     const maxRetries = 2;
