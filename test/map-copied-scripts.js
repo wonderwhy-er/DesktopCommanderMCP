@@ -3,7 +3,7 @@
  * plain .js files into dist/ as they are, with no source map, so c8 would count the
  * dist/ copy instead of the source: the files under src/ that aren't TypeScript
  * (src/remote-device/scripts/) and the install scripts at the root
- * (setup-claude-server.js, uninstall-claude-server.js, track-installation.js). This
+ * (INSTALL_SCRIPTS in check-coverage-report.js). This
  * gives each copy an inline source map that points every line and column back at
  * its source. Copies that already have a source map are left as they are.
  *

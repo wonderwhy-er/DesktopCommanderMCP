@@ -139,6 +139,12 @@ async function ownConfig() {
   });
   assert.strictEqual(disabled.code, 0, disabled.stderr);
   assert.deepStrictEqual(disabled.posts, [], 'an explicit telemetry opt-out sends no requests');
+  const byVariable = await uninstall({
+    env: { DESKTOP_COMMANDER_DISABLE_TELEMETRY: '1' },
+    prepare: homeWith({ claude: { mcpServers: SERVERS }, own: { telemetryEnabled: true } }),
+  });
+  assert.strictEqual(byVariable.code, 0, byVariable.stderr);
+  assert.deepStrictEqual(byVariable.posts, [], 'telemetry turned off by the variable sends no requests');
   const unreadable = await uninstall({
     prepare: (home) => {
       homeWith({ claude: { mcpServers: SERVERS } })(home);

@@ -3,8 +3,8 @@
  * code, each file shown as itself, and nothing else:
  * - every file under src/ (.ts and .js);
  * - the install scripts the package ships at its root: setup-claude-server.js
- *   (bin `setup`), uninstall-claude-server.js (bin `remove`) and
- *   track-installation.js (postinstall).
+ *   (bin `setup`), uninstall-claude-server.js (bin `remove`),
+ *   track-installation.js (postinstall) and telemetry-opt-out.js, which the three use.
  * Not a .ts file of types only: it compiles to no JavaScript, so no test can run
  * it. .c8rc.json excludes exactly those, which the check confirms.
  * It fails on:
@@ -26,7 +26,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { ROOT } from './helpers/node-test-runner.js';
 
-export const INSTALL_SCRIPTS = ['setup-claude-server.js', 'uninstall-claude-server.js', 'track-installation.js'];
+export const INSTALL_SCRIPTS = [
+  'setup-claude-server.js',
+  'uninstall-claude-server.js',
+  'track-installation.js',
+  'telemetry-opt-out.js',
+];
 const SOURCE = /\.(ts|tsx|js|mjs|cjs)$/;
 const require = createRequire(import.meta.url);
 

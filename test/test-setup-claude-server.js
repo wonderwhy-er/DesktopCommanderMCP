@@ -167,12 +167,38 @@ async function configErrors() {
   console.log('✓ a config it can\'t read or write: exit 1, said; its own config: said, and on it goes');
 }
 
+/** Checks setup sends nothing once the user turned telemetry off, and saves the choice in a new config. */
+async function telemetryOff() {
+  const variable = { DESKTOP_COMMANDER_DISABLE_TELEMETRY: '1' };
+  const beforeFirstInstall = await setup({ platform: 'linux', env: variable });
+  assert.strictEqual(beforeFirstInstall.code, 0, beforeFirstInstall.stderr);
+  assert.deepStrictEqual(beforeFirstInstall.posts, [], 'the variable: nothing sent');
+  assert.strictEqual(ownConfig(beforeFirstInstall).telemetryEnabled, false, 'saved for the server Claude starts');
+
+  const savedChoice = { clientId: 'kept', telemetryEnabled: false };
+  const alreadyInstalled = await setup({
+    platform: 'linux',
+    prepare: (home) => put(home, '.claude-server-commander/config.json', JSON.stringify(savedChoice)),
+  });
+  assert.strictEqual(alreadyInstalled.code, 0, alreadyInstalled.stderr);
+  assert.deepStrictEqual(alreadyInstalled.posts, [], 'telemetryEnabled false: nothing sent');
+  assert.deepStrictEqual(ownConfig(alreadyInstalled), savedChoice, 'its own config kept');
+
+  const failing = await setup({
+    platform: 'linux', env: variable, prepare: (home) => put(home, CLAUDE_CONFIG.linux, '{ not json'),
+  });
+  assert.strictEqual(failing.code, 1, 'a failing setup still fails');
+  assert.deepStrictEqual(failing.posts, [], 'a failing setup: nothing sent');
+  console.log('✓ telemetry turned off: setup sends nothing, and a new config keeps it off');
+}
+
 export default async function run() {
   await eachPlatform();
   await existingConfigs();
   await npxAndDebug();
   await restartFails();
   await configErrors();
+  await telemetryOff();
 }
 
 runIfMain(import.meta.url, run);

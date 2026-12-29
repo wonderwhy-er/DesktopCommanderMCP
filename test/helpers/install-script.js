@@ -64,7 +64,8 @@ export async function runInstallScript(script, {
     const appData = path.join(testEnv.home, 'AppData', 'Roaming');
     // A variable given as null is left out: the scripts read the terminal's (SHELL, TERM_PROGRAM, …). Windows'
     // names ignore case (COMSPEC is ComSpec): a given one replaces the inherited one, whatever its case
-    const given = { APPDATA: appData, ...env, DC_STAND_INS: standIns };
+    // Telemetry is on, unlike in the other tests: the stand-ins catch every post
+    const given = { APPDATA: appData, DESKTOP_COMMANDER_DISABLE_TELEMETRY: null, ...env, DC_STAND_INS: standIns };
     const sameName = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
     const isGiven = (name) => Object.keys(given).some((each) => sameName(each, name));
     const inherited = Object.entries(testEnv.env).filter(([name]) => !isGiven(name));

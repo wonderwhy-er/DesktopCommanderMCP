@@ -4,7 +4,8 @@
     "src/**",
     "setup-claude-server.js",
     "uninstall-claude-server.js",
-    "track-installation.js"
+    "track-installation.js",
+    "telemetry-opt-out.js"
   ],
   "exclude": [
     "**/*.d.ts",

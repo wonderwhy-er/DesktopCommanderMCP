@@ -97,6 +97,25 @@ async function posts() {
   console.log('✓ one post with Desktop Commander\'s client id, or a new one; the fallback when the proxy refuses');
 }
 
+/** Checks a user who turned telemetry off is not tracked, by the env kill-switch or by config.json. */
+async function optOut() {
+  const optedOut = {
+    'kill-switch 1': { env: { DESKTOP_COMMANDER_DISABLE_TELEMETRY: '1' } },
+    'kill-switch " Yes "': { env: { DESKTOP_COMMANDER_DISABLE_TELEMETRY: ' Yes ' } },
+    'telemetryEnabled false': { prepare: ownConfig({ clientId: 'mine', telemetryEnabled: false }) },
+    'telemetryEnabled "false"': { prepare: ownConfig({ telemetryEnabled: 'false' }) },
+    'config saved with a BOM': { prepare: ownConfig(`﻿${JSON.stringify({ telemetryEnabled: false })}`) },
+  };
+  for (const [name, options] of Object.entries(optedOut)) {
+    const run = await track(options);
+    assert.strictEqual(run.code, 0, run.stderr);
+    assert.deepStrictEqual(run.posts, [], `${name}: nothing posted`);
+  }
+  const on = { env: { DESKTOP_COMMANDER_DISABLE_TELEMETRY: '0' }, prepare: ownConfig({ telemetryEnabled: true }) };
+  assert.strictEqual((await track(on)).posts.length, 1, 'telemetry on: tracked');
+  console.log('✓ telemetry turned off (DESKTOP_COMMANDER_DISABLE_TELEMETRY or telemetryEnabled: false): nothing posted');
+}
+
 /** Checks both Docker branches use unknown for absent or empty hostnames while keeping Docker as the source. */
 async function dockerWithoutHostname() {
   const cases = [
@@ -151,6 +170,7 @@ export default async function run() {
   await sources();
   await dockerWithoutHostname();
   await posts();
+  await optOut();
   await debugOutput();
   await postinstall();
 }
