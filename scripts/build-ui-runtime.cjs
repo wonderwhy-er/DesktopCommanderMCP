@@ -9,6 +9,12 @@ const { build } = require('esbuild');
 const target = process.argv[2];
 
 const TARGETS = {
+  'local-command-review': {
+    entry: 'src/ui/local-command-review/src/main.js',
+    output: 'dist/ui/local-command-review/review-runtime.js',
+    staticDir: 'src/ui/local-command-review',
+    styleLayers: ['src/ui/local-command-review/styles.css']
+  },
   'file-preview': {
     entry: 'src/ui/file-preview/src/main.ts',
     output: 'dist/ui/file-preview/preview-runtime.js',
