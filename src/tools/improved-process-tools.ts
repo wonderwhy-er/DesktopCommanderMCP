@@ -229,6 +229,7 @@ async function startProcessInternal(args: unknown, maxWaitMs: number, reviewedRu
     return {
       content: [{ type: "text", text: result.output }],
       isError: true,
+      ...(result.spawnError ? { structuredContent: { spawnError: result.spawnError } } : {}),
     };
   }
 
