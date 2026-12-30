@@ -142,7 +142,7 @@ async function executeNodeCode(code: string, timeout_ms: number = 30000, session
 }
 
 /**
- * Start a new process (renamed from execute_command)
+ * Start a new process
  * Includes early detection of process waiting for input
  * maxWaitMs: ceiling for this call's wait. The tools always use MAX_PROCESS_WAIT_MS;
  * only in-process callers (tests) pass a smaller one. Not part of the tool schema.
