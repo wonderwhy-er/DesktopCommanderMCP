@@ -1,0 +1,68 @@
+name: Check the desktop extension
+
+on:
+  pull_request:
+    paths:
+      - "scripts/build-mcpb.cjs"
+      - "manifest.template.json"
+      - "manifest.json"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/mcpb-tools.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Desktop Commander MCPB
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Build the desktop extension
+        env:
+          DESKTOP_COMMANDER_DISABLE_TELEMETRY: "1"
+        run: |
+          npm install --global npm@11
+          npm ci --ignore-scripts
+          npm run build:mcpb
+          unzip -q desktop-commander-*.mcpb -d "$RUNNER_TEMP/bundle"
+          jq -e '.server.entry_point == "dist/index.js"' "$RUNNER_TEMP/bundle/manifest.json"
+      - name: Read the tools from the workspace build
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          DESKTOP_COMMANDER_DISABLE_TELEMETRY: "1"
+          MCP_DXT: "true"
+          NODE_ENV: production
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/first.json",
+            "--stdio", "--", "node", "dist/index.js"]
+      - name: Read the tools from the unpacked extension
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          DESKTOP_COMMANDER_DISABLE_TELEMETRY: "1"
+          MCP_DXT: "true"
+          NODE_ENV: production
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/second.json",
+            "--stdio", "--", "env", "-C", "${{ runner.temp }}/bundle", "node", "dist/index.js"]
+      - name: Compare the two tool catalogs
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["compare", "${{ runner.temp }}/first.json", "${{ runner.temp }}/second.json"]
+      - name: Compare the extension manifest with the tools it serves
+        run: |
+          jq -e --slurpfile manifest "$RUNNER_TEMP/bundle/manifest.json" '
+            [.normalized_events[].payload.tools[]?.name] as $actual |
+            ($actual | length > 0) and (($actual | sort) == ([$manifest[0].tools[].name] | sort))
+          ' "$RUNNER_TEMP/second.json"
