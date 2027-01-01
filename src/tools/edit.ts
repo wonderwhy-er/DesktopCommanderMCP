@@ -209,6 +209,8 @@ RECOMMENDATION: For large search/replace operations, consider breaking them into
 
         // Show a partial preview centered on the edited area
         const newLines = newContent.split('\n');
+        // As in read_file, a line break at the very end ends the last line; it doesn't start another
+        if (newLines[newLines.length - 1] === '') newLines.pop();
         const totalLines = newLines.length;
         const changePos = content.indexOf(normalizedSearch);
         const changeStartLine = changePos >= 0 ? newContent.substring(0, changePos).split('\n').length - 1 : 0;
