@@ -1,4 +1,5 @@
-import { spawn } from 'child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
+import type { Socket } from 'net';
 import { TerminalSession, CommandExecutionResult, ActiveSession, TimingInfo, OutputEvent } from './types.js';
 import { DEFAULT_COMMAND_TIMEOUT, MAX_PROCESS_WAIT_MS } from './config.js';
 import { configManager, type ServerConfig } from './config-manager.js';
@@ -27,6 +28,18 @@ function newStreamTails(): StreamTails {
 interface ManagedSession extends TerminalSession {
   streams: StreamTails;
   termination?: Promise<boolean>;  // The forceTerminate in progress (or done); calls meanwhile await it, a failed one is dropped
+}
+
+/**
+ * Lets the server exit while `childProcess` still runs. The server ends when
+ * nothing keeps Node alive after the client closed stdin; a started process and
+ * its pipes would keep it, and its memory, for as long as that process runs.
+ */
+function letServerExitBefore(childProcess: ChildProcessWithoutNullStreams): void {
+  childProcess.unref();
+  for (const pipe of [childProcess.stdin, childProcess.stdout, childProcess.stderr]) {
+    (pipe as Socket).unref();
+  }
 }
 
 /** Outcome of forceTerminate */
@@ -240,6 +253,7 @@ export class TerminalManager {
     };
 
     this.sessions.set(childProcess.pid, session);
+    letServerExitBefore(childProcess);
 
     // Timing telemetry
     const startTime = Date.now();
