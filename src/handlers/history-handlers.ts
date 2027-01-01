@@ -18,7 +18,8 @@ export function buildTrackUiEventCapturePayload(event: string, component: string
  */
 export async function handleGetRecentToolCalls(args: unknown): Promise<ServerResult> {
   try {
-    const parsed = GetRecentToolCallsArgsSchema.parse(args);
+    // MCP lets a client leave `arguments` out, and every parameter here is optional
+    const parsed = GetRecentToolCallsArgsSchema.parse(args ?? {});
     
     // Use formatted version with local timezone
     const calls = toolHistory.getRecentCallsFormatted({
