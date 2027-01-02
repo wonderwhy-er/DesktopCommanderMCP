@@ -27,6 +27,14 @@ Check whether a change assumes new columns, defaults or permissions, including [
 
 Compare startup or tool latency before and after the change on the same OS, hardware and workload. Count file reads, network calls and retries per operation. Check peak memory and cleanup after cancellation. Separate measurements from estimates.
 
+## Prevent repeat defects
+
+Search the handler and its tests by tool name, symptom or issue. Follow the relevant fix with `git log -S'<symbol>' -- <path>`. For example, #541 connects `handleWriteFile` in `src/handlers/filesystem-handlers.ts` to `test/test-file-handlers.js`. An omitted mode must preserve a nonempty file and still allow a new file.
+
+For a confirmed defect, find the cause and reuse adequate protection. Prefer making the fault impossible in the design or types, then static analysis or a CI test. In trusted development, reproduce the original failure and show the same check passes after the fix when practical. Verify the ordinary operation too. If automation costs too much, propose a simpler check and state the remaining risk. Keep non-obvious reasons beside the code, using the existing issue reference if useful.
+
+Before push, check local results and `selection.md` for files missed by import tracing. Compare the relevant suite, repro or integration test against `test/excluded.txt` and `test/timed.txt`. CI can still be pending. In PR review, verify the actual CI result for that test, commit and affected OS. Flag missing evidence. If an existing safeguard caught a repeat before review, cite the earlier fix, dated failure and passing revision in the existing task or PR.
+
 ## Verification and verdict
 
 - **Trusted local development** — for code changes, run `npm run test:changed`. If the target differs from `origin/main`, set `base` to the merge base with the actual target and run `npm run test:changed -- "$base"`. Check the selected files and follow the [test guide](../../test/README.md#per-change-runs) for missed cases and the full run before push.
